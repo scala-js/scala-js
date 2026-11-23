@@ -61,6 +61,8 @@ This is however not true in the following cases:
 | `undef`         | `(ref any)`    | the global JavaScript value `undefined` |
 | `string`        | `(ref extern)` | a JavaScript `string`                   |
 
+In no-JS module kinds, `undef` and `string` as represented as actual instances of their boxed classes (see below).
+
 ### Reference types
 
 We will describe more precisely the representation of reference types in the coming sections.
@@ -75,11 +77,16 @@ This table is for reference.
 | `PT[]`, a primitive array                   | `(ref null $PTArray)`                 |
 | `RT[]`, any reference array type            | `(ref null $ObjectArray)`             |
 
+Some hijacked classes have a real boxed class, and are represented as `(ref null $c.C)`.
+These classes contain magic fields for their primitive value.
+This is the case for:
+
+* `jl.Character` and `jl.Long`,
+* in no-JS module kinds, also `jl.Void`, `jl.Boolean` and `jl.String`.
+
 Non-nullable variants of the reference types are translated to non-nullable Wasm `ref` types.
 
 With *custom descriptors*, exact variants are translated to `exact` Wasm heap types.
-
-In no-JS module kinds, strings are represented as actual instances of `jl.String`, with magic fields (for more details, see the "Strings" section).
 
 ### Nothing
 
