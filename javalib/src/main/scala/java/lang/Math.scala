@@ -191,6 +191,300 @@ object Math {
   @inline def sqrt(a: scala.Double): scala.Double =
     throw new Error("Stub filled in by the compiler")
 
+  /* --- BEGIN fma, ported from Go, under a BSD-style license -----------------
+   *
+   * https://github.com/golang/go/blob/eb0f49bc956748d26120444f14adfc6fad77e18e/src/math/fma.go
+   * License: https://github.com/golang/go/blob/eb0f49bc956748d26120444f14adfc6fad77e18e/LICENSE
+   *
+   * In Go, shifts do not wrap their shift amount. In `x shift n`, if `n` is at
+   * least the bit width of `x`, all bits are shifted out. When porting to
+   * Scala, we had to adjust several things to work with the wrapping semantics.
+   *
+   * Many things were rewritten for clarity, and to remove some more branches.
+   */
+
+  @noinline
+  def fma(x: scala.Double, y: scala.Double, z: scala.Double): scala.Double = {
+    // Keeps only the `n & 63` least significant bits of `x`; the msb's are set to 0
+    @inline
+    def lsbs(x: scala.Long, n: Int): scala.Long = x & ((1L << n) - 1L)
+
+    // 1L if x == 0L, 0L otherwise
+    @inline
+    def iszero(x: scala.Long): scala.Long =
+      Integer.toUnsignedLong(Boolean.toInt(x == 0L))
+
+    // 1L if x != 0L, 0L otherwise
+    @inline
+    def nonzero(x: scala.Long): scala.Long =
+      Integer.toUnsignedLong(Boolean.toInt(x != 0L))
+
+    /* Compresses the bottom n+1 bits of the two-word value into a single sticky bit.
+     * n is interpreted as unsigned.
+     *
+     * The result is equal to the value shifted to the right by n, except the
+     * result's 0th bit is set to the bitwise OR of the bottom n+1 bits.
+     *
+     * This function does *not* wrap `n` mod 128. If n >= 128, all the bits are
+     * shifted out, and only the sticky bit is left.
+     */
+    @inline
+    def shrCompress128(u: Int128, n: Int): Int128 = {
+      if (Integer.unsigned_<(n, 64)) {
+        val sticky = nonzero(lsbs(u.lo, n))
+        val r = u.shrLessThan64(n)
+        Int128(r.lo | sticky, r.hi)
+      } else if (Integer.unsigned_<(n, 128)) {
+        shrCompress128ForNBetween64And128(u, n)
+      } else {
+        Int128(nonzero(u.lo | u.hi), 0L)
+      }
+    }
+
+    @inline
+    def shrCompress128ForNBetween64And128(u: Int128, n: Int): Int128 = {
+      val sticky = nonzero(lsbs(u.hi, n) | u.lo)
+      val r = u.shrMoreThan64(n)
+      Int128(r.lo | sticky, r.hi)
+    }
+
+    // scalastyle:off return
+
+    import IntFloatBits.Bits64._
+
+    val bx = Double.doubleToRawLongBits(x)
+    val by = Double.doubleToRawLongBits(y)
+    val bz = Double.doubleToRawLongBits(z)
+
+    // First handle all the cases where at least one input is a special
+    if (Double.isSpecialBitPattern(bx) || Double.isSpecialBitPattern(by)) {
+      // x or y is a special, therefore the product is always exact
+      return x * y + z
+    }
+    if (Double.isSpecialBitPattern(bz)) {
+      // x and y are finite and non-zero; their real product is therefore finite and non-zero
+      return if (z == 0.0) {
+        // Adding +0.0 or -0.0 to a finite, non-zero value has no effect -> return the product
+        x * y
+      } else {
+        // Adding z ∈ {+Inf, -Inf, NaN} to a finite value always results in z
+        z
+      }
+    }
+
+    /* Now all inputs are finite and non-zero.
+     * Hence, the intermediate real product is also finite and non-zero.
+     */
+
+    // Decode x and y into sign, exponent, mantissa.
+    val (xs, xe, xm) = decodeFloatBits(bx)
+    val (ys, ye, ym) = decodeFloatBits(by)
+
+    /* Compute product p = x*y as sign, exponent, two-word mantissa.
+     * Start with exponent. "is normal" bit isn't subtracted yet.
+     * pm is the double-word mantissa for the product p.
+     * Shift left to leave top bit in product.
+     * Effectively shifts the 106-bit product to the left by 21.
+     */
+    var ps = xs ^ ys // product sign
+    var pe = xe + ye - bias + 1
+    var pm = Int128.unsignedMultiplyFull(xm << 10, ym << 11)
+
+    // Normalize the leading 1 to bit 126
+    val is126zero = (~pm.hi >>> (126 - 64)).toInt & 1
+    pm = pm.shlLessThan64(is126zero)
+    pe -= is126zero
+
+    // Decode z and also align its mantissa so that bit 126 is the leading 1
+    val zorig = decodeFloatBits(bz)
+    var zs = zorig._1
+    var ze = zorig._2
+    var zm = Int128(0L, zorig._3 << 10)
+
+    /* Swap addition operands so |p| >= |z|
+     * Note that `zm.lo == 0L`, so pm < zm iff pm.hi < zm.hi.
+     */
+    if (pe < ze || (pe == ze && Long.unsigned_<(pm.hi, zm.hi))) {
+      val z = (zs, ze, zm)
+      val p = (ps, pe, pm)
+      ps = z._1
+      pe = z._2
+      pm = z._3
+      zs = p._1
+      ze = p._2
+      zm = p._3
+    }
+
+    // Align significands
+    zm = shrCompress128(zm, pe - ze)
+
+    /* Before the above operation, zm and pm had a 1 at their bit 126.
+     * Therefore, now pm == zm implies pe == ze.
+     */
+
+    // Compute resulting significands, normalizing if necessary.
+    var m = if (ps == zs) {
+      // Adding pm + zm
+      val pm_plus_zm = pm + zm
+      val carry = (pm_plus_zm.hi >>> 63).toInt
+      pe -= (carry ^ 1)
+      shrCompress128ForNBetween64And128(pm_plus_zm, 64 + carry).lo
+    } else {
+      // Subtracting pm - zm
+      val pm_minus_zm = pm - zm
+      val nz = pm_minus_zm.numberOfLeadingZeros
+      if (nz == 128) {
+        /* pm_minus_zm == 0. Therefore, pm == zm, and that implies pe == ze.
+         * However we have ps != zs in this branch.
+         * That means p == -z, so their sum is an exact 0.
+         * It must be a positive 0, because neither operand is zero.
+         */
+        return +0.0
+      }
+      pe -= nz
+      val shifted = pm_minus_zm << (nz - 1)
+      shifted.hi | nonzero(shifted.lo)
+    }
+
+    // We've got our (compressed) result. Now we need to over/underflow and round.
+
+    val signBit = Integer.toUnsignedLong(ps) << 63
+
+    if (pe < 0 || pe > 2 * bias - 1) { // single range test
+      // Underflow or overflow (slow path)
+
+      if (Integer.unsigned_<(pe, -54)) {
+        // Complete underflow or overflow
+        val bits = if (pe < 0) 0L else Double.PosInfinityBits
+        return Double.longBitsToDouble(signBit | bits)
+      }
+
+      // Gradual underflow -> denormalize m and fall through
+      val n = -pe
+      m = (m >>> n) | nonzero(lsbs(m, n)) // shift and compress
+      pe = 0
+    }
+
+    /* Round to nearest, ties to even
+     *
+     * At this point, m looks like this:
+     *   0 mm..mm r sssssssss
+     *   1   53   1     9
+     * where r is the rounding bit, and the 9 s'es are the sticky part.
+     *
+     * By adding (1L << 9), we achieve the following:
+     * - if r is 0, nothing changes to the mm..mm part
+     * - if r is 1, we add 1 to the mm..mm part
+     * and by shifting by >>> 10, we align mm..mm to the 53 lsb's.
+     *
+     * However, that rounds up on a tie. We may have to round back down to even.
+     * There is a tie iff `r sssssssss == 1 000000000`, i.e., iff
+     * `r sssssssss ^ 1 000000000 == 0`. The iszero(...) incantation detects
+     * exactly that case.
+     * - If we are on a tie, iszero(...) = 1, so ~iszero(...) is 111...1110,
+     *   hence & ~iszero(...) clears the lsb. If it was 0, nothing happens,
+     *   which is fine because we rounded up to an even. If it was 1, it gets
+     *   cleared, which fixes to rounding *down* to an even.
+     * - If we are not a tie, iszero(...) = 0, so ~iszero(...) is 111...1111,
+     *   hence & ~iszero(...) is a no-op, as desired.
+     *
+     * ---
+     *
+     * Notice that rounding up when mm..mm is already 11..11 will carry to
+     * bit 63, giving 1 00..00. Shifting that by 10 will end up in the
+     * situation
+     *   0 00000000010 0000...000
+     *   1     11          52
+     * where we will add *2* to `pe` in the final step (instead of 1).
+     * This is exactly as desired, as it resets the mantissa to 0 but moves
+     * the whole value into the next binade.
+     * This even works for rounding up to Infinity.
+     */
+    m = ((m + (1L << 9)) >>> 10) & ~iszero(lsbs(m, 10) ^ (1L << 9))
+
+    /* Combine the exponent and the mantissa.
+     * We must use a +. The exponent is 1 too low so far, and the mantissa
+     * still has its implicit leading 1. The addition transfers that leading
+     * 1 to the exponent, as desired.
+     * In subnormal cases, m does not have the leading 1 anymore, so the
+     * resulting exponent stays 0.
+     */
+    val absResultBits = (Integer.toUnsignedLong(pe) << mbits) + m
+
+    Double.longBitsToDouble(signBit | absResultBits)
+
+    // scalastyle:on return
+  }
+
+  @noinline
+  def fma(x: scala.Float, y: scala.Float, z: scala.Float): scala.Float = {
+    /* Because Float has a 24-bit significand and exponent in [-149, 127], the
+     * product of two finite Floats has at most a 48-bit significand and
+     * exponent in [-298, 255], which is always exact in Double.
+     */
+    val p = x.toDouble * y.toDouble
+    val zf = z.toDouble
+    val s = p + zf
+
+    /* p+zf performs one 53-bit rounding, and a naive conversion to Float
+     * performs a second. Specifically, if the true value of p + zf is slightly
+     * off the midpoint between two Floats, p + zf in Double can round onto
+     * that exact Float midpoint, and the subsequent Float round-to-even
+     * conversion may round in the wrong direction. We implement round-to-odd
+     * per Boldo & Melquiond to counteract this.
+     */
+
+    val FloatMantissaBits = 23
+    val DoubleMantissaBits = 52
+
+    /* The only values of s for which the Double->Float rounding can go
+     * wrong are the exact midpoints between two Floats. (Float64 rounding
+     * can land on such a midpoint, but can never cross one.) A Double can
+     * represent such a midpoint by keeping the most significant
+     * (FloatMantissaBits + 1) bits of the Double mantissa and zeroing the
+     * rest.
+     *
+     * The converse isn't true: every Float value also has these low bits
+     * zeroed, as do some values outside the Float range. Hence, s is only
+     * maybe a midpoint. Applying the round-to-odd fixup to these other values
+     * is unnecessary but harmless.
+     */
+    val midpointZeroBits = DoubleMantissaBits - (FloatMantissaBits + 1)
+
+    /* This computation may be wrong for inf and NaN, but we speculate that s is
+     * not inf or NaN and check for those only in the unlikely case
+     * maybeMidpoint is true.
+     */
+    val sBits = Double.doubleToRawLongBits(s)
+    val maybeMidpoint = (sBits & ((1L << midpointZeroBits) - 1)) == 0
+    val doubleResult = if (maybeMidpoint && Double.isFiniteBitPattern(sBits)) {
+      /* s is even, so we need to nudge s to perform round-to-odd.
+       * Compute the exact round-off error for the p+zf addition using Fast2Sum.
+       */
+      val err =
+        if (abs(p) < abs(zf)) (zf - s) + p // (hi, lo) = (zf, p)
+        else (p - s) + zf // (hi, lo) = (p, zf)
+      if (err != 0.0) {
+        /* Nudge s by one Double ULP toward odd. Choose the odd
+         * neighbor in the direction of err to keep s on the same side
+         * of the midpoint as the true value of p + zf.
+         */
+        val nudgedSBits =
+          if ((err > 0.0) == (s > 0.0)) sBits | 1L
+          else sBits - 1L
+        Double.longBitsToDouble(nudgedSBits)
+      } else {
+        s
+      }
+    } else {
+      s
+    }
+
+    doubleResult.toFloat
+  }
+
+  // --- END fma, ported from Go, under a BSD-style license -------------------
+
   @inline def pow(a: scala.Double, b: scala.Double): scala.Double = js.Math.pow(a, b)
 
   @inline def exp(a: scala.Double): scala.Double = js.Math.exp(a)

@@ -76,7 +76,7 @@ object Double {
   final val SIZE = 64
   final val BYTES = 8
 
-  private final val PosInfinityBits = 0x7ff0000000000000L
+  private[lang] final val PosInfinityBits = 0x7ff0000000000000L
   private final val CanonicalNaNBits = 0x7ff8000000000000L
 
   @inline def `new`(value: scala.Double): Double = valueOf(value)
@@ -378,6 +378,11 @@ object Double {
   @inline private def isNaNBitPattern(bits: scala.Long): scala.Boolean = {
     // Both operands are non-negative; it does not matter whether the comparison is signed or not
     (bits & ~scala.Long.MinValue) > PosInfinityBits
+  }
+
+  @inline private[lang] def isFiniteBitPattern(bits: scala.Long): scala.Boolean = {
+    // Both operands are non-negative; it does not matter whether the comparison is signed or not
+    (bits & ~scala.Long.MinValue) < PosInfinityBits
   }
 
   /** Do `bits` correspond to a pattern for a "special" value.
