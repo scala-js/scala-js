@@ -1132,6 +1132,236 @@ object Character {
     }
   }
 
+  final class UnicodeScript(_name: String, _ordinal: Int)
+      extends Enum[UnicodeScript](_name, _ordinal)
+
+  object UnicodeScript {
+    /* We canonically define the values in the _values array. Then, the
+     * "constants" are def's that access a known index into the array (which
+     * are binary compatible with vals).
+     *
+     * Usually, we do this the other way around. For UnicodeScript, it is
+     * likely that only a small subset of the individual constants will be used
+     * in user code. The `_values` array, however, will likely be reached
+     * through the `of` and `forName` methods. Therefore, doing it this way
+     * will probably reach fewer code.
+     *
+     * Moreover, we can programmatically fill in the array, using the names
+     * available in UnicodeData.getScriptNames(), further reducing code size.
+     */
+
+    // BEGIN GENERATED: [unicode-script-constants]
+    private final val ScriptCount = 164
+    // END GENERATED: [unicode-script-constants]
+
+    private val _values: Array[UnicodeScript] = {
+      val values = new Array[UnicodeScript](ScriptCount)
+      val scriptNames = UnicodeData.getScriptNames()
+      val len = scriptNames.length()
+      var ordinal = 0
+      var start = 0
+      var i = 0
+      while (i != len) {
+        val c = scriptNames.charAt(i)
+        if (c < 'A') { // c == ',' || c == ';'
+          if (values(ordinal) == null) // only create the script for the canonical name
+            values(ordinal) = new UnicodeScript(scriptNames.substring(start, i), ordinal)
+          if (c == ';')
+            ordinal += 1
+          start = i + 1
+        }
+        i += 1
+      }
+      values
+    }
+
+    // BEGIN GENERATED: [unicode-scripts]
+    def COMMON: UnicodeScript = _values(0)
+    def LATIN: UnicodeScript = _values(1)
+    def GREEK: UnicodeScript = _values(2)
+    def CYRILLIC: UnicodeScript = _values(3)
+    def ARMENIAN: UnicodeScript = _values(4)
+    def HEBREW: UnicodeScript = _values(5)
+    def ARABIC: UnicodeScript = _values(6)
+    def SYRIAC: UnicodeScript = _values(7)
+    def THAANA: UnicodeScript = _values(8)
+    def DEVANAGARI: UnicodeScript = _values(9)
+    def BENGALI: UnicodeScript = _values(10)
+    def GURMUKHI: UnicodeScript = _values(11)
+    def GUJARATI: UnicodeScript = _values(12)
+    def ORIYA: UnicodeScript = _values(13)
+    def TAMIL: UnicodeScript = _values(14)
+    def TELUGU: UnicodeScript = _values(15)
+    def KANNADA: UnicodeScript = _values(16)
+    def MALAYALAM: UnicodeScript = _values(17)
+    def SINHALA: UnicodeScript = _values(18)
+    def THAI: UnicodeScript = _values(19)
+    def LAO: UnicodeScript = _values(20)
+    def TIBETAN: UnicodeScript = _values(21)
+    def MYANMAR: UnicodeScript = _values(22)
+    def GEORGIAN: UnicodeScript = _values(23)
+    def HANGUL: UnicodeScript = _values(24)
+    def ETHIOPIC: UnicodeScript = _values(25)
+    def CHEROKEE: UnicodeScript = _values(26)
+    def CANADIAN_ABORIGINAL: UnicodeScript = _values(27)
+    def OGHAM: UnicodeScript = _values(28)
+    def RUNIC: UnicodeScript = _values(29)
+    def KHMER: UnicodeScript = _values(30)
+    def MONGOLIAN: UnicodeScript = _values(31)
+    def HIRAGANA: UnicodeScript = _values(32)
+    def KATAKANA: UnicodeScript = _values(33)
+    def BOPOMOFO: UnicodeScript = _values(34)
+    def HAN: UnicodeScript = _values(35)
+    def YI: UnicodeScript = _values(36)
+    def OLD_ITALIC: UnicodeScript = _values(37)
+    def GOTHIC: UnicodeScript = _values(38)
+    def DESERET: UnicodeScript = _values(39)
+    def INHERITED: UnicodeScript = _values(40)
+    def TAGALOG: UnicodeScript = _values(41)
+    def HANUNOO: UnicodeScript = _values(42)
+    def BUHID: UnicodeScript = _values(43)
+    def TAGBANWA: UnicodeScript = _values(44)
+    def LIMBU: UnicodeScript = _values(45)
+    def TAI_LE: UnicodeScript = _values(46)
+    def LINEAR_B: UnicodeScript = _values(47)
+    def UGARITIC: UnicodeScript = _values(48)
+    def SHAVIAN: UnicodeScript = _values(49)
+    def OSMANYA: UnicodeScript = _values(50)
+    def CYPRIOT: UnicodeScript = _values(51)
+    def BRAILLE: UnicodeScript = _values(52)
+    def BUGINESE: UnicodeScript = _values(53)
+    def COPTIC: UnicodeScript = _values(54)
+    def NEW_TAI_LUE: UnicodeScript = _values(55)
+    def GLAGOLITIC: UnicodeScript = _values(56)
+    def TIFINAGH: UnicodeScript = _values(57)
+    def SYLOTI_NAGRI: UnicodeScript = _values(58)
+    def OLD_PERSIAN: UnicodeScript = _values(59)
+    def KHAROSHTHI: UnicodeScript = _values(60)
+    def BALINESE: UnicodeScript = _values(61)
+    def CUNEIFORM: UnicodeScript = _values(62)
+    def PHOENICIAN: UnicodeScript = _values(63)
+    def PHAGS_PA: UnicodeScript = _values(64)
+    def NKO: UnicodeScript = _values(65)
+    def SUNDANESE: UnicodeScript = _values(66)
+    def BATAK: UnicodeScript = _values(67)
+    def LEPCHA: UnicodeScript = _values(68)
+    def OL_CHIKI: UnicodeScript = _values(69)
+    def VAI: UnicodeScript = _values(70)
+    def SAURASHTRA: UnicodeScript = _values(71)
+    def KAYAH_LI: UnicodeScript = _values(72)
+    def REJANG: UnicodeScript = _values(73)
+    def LYCIAN: UnicodeScript = _values(74)
+    def CARIAN: UnicodeScript = _values(75)
+    def LYDIAN: UnicodeScript = _values(76)
+    def CHAM: UnicodeScript = _values(77)
+    def TAI_THAM: UnicodeScript = _values(78)
+    def TAI_VIET: UnicodeScript = _values(79)
+    def AVESTAN: UnicodeScript = _values(80)
+    def EGYPTIAN_HIEROGLYPHS: UnicodeScript = _values(81)
+    def SAMARITAN: UnicodeScript = _values(82)
+    def MANDAIC: UnicodeScript = _values(83)
+    def LISU: UnicodeScript = _values(84)
+    def BAMUM: UnicodeScript = _values(85)
+    def JAVANESE: UnicodeScript = _values(86)
+    def MEETEI_MAYEK: UnicodeScript = _values(87)
+    def IMPERIAL_ARAMAIC: UnicodeScript = _values(88)
+    def OLD_SOUTH_ARABIAN: UnicodeScript = _values(89)
+    def INSCRIPTIONAL_PARTHIAN: UnicodeScript = _values(90)
+    def INSCRIPTIONAL_PAHLAVI: UnicodeScript = _values(91)
+    def OLD_TURKIC: UnicodeScript = _values(92)
+    def BRAHMI: UnicodeScript = _values(93)
+    def KAITHI: UnicodeScript = _values(94)
+    def MEROITIC_HIEROGLYPHS: UnicodeScript = _values(95)
+    def MEROITIC_CURSIVE: UnicodeScript = _values(96)
+    def SORA_SOMPENG: UnicodeScript = _values(97)
+    def CHAKMA: UnicodeScript = _values(98)
+    def SHARADA: UnicodeScript = _values(99)
+    def TAKRI: UnicodeScript = _values(100)
+    def MIAO: UnicodeScript = _values(101)
+    def CAUCASIAN_ALBANIAN: UnicodeScript = _values(102)
+    def BASSA_VAH: UnicodeScript = _values(103)
+    def DUPLOYAN: UnicodeScript = _values(104)
+    def ELBASAN: UnicodeScript = _values(105)
+    def GRANTHA: UnicodeScript = _values(106)
+    def PAHAWH_HMONG: UnicodeScript = _values(107)
+    def KHOJKI: UnicodeScript = _values(108)
+    def LINEAR_A: UnicodeScript = _values(109)
+    def MAHAJANI: UnicodeScript = _values(110)
+    def MANICHAEAN: UnicodeScript = _values(111)
+    def MENDE_KIKAKUI: UnicodeScript = _values(112)
+    def MODI: UnicodeScript = _values(113)
+    def MRO: UnicodeScript = _values(114)
+    def OLD_NORTH_ARABIAN: UnicodeScript = _values(115)
+    def NABATAEAN: UnicodeScript = _values(116)
+    def PALMYRENE: UnicodeScript = _values(117)
+    def PAU_CIN_HAU: UnicodeScript = _values(118)
+    def OLD_PERMIC: UnicodeScript = _values(119)
+    def PSALTER_PAHLAVI: UnicodeScript = _values(120)
+    def SIDDHAM: UnicodeScript = _values(121)
+    def KHUDAWADI: UnicodeScript = _values(122)
+    def TIRHUTA: UnicodeScript = _values(123)
+    def WARANG_CITI: UnicodeScript = _values(124)
+    def AHOM: UnicodeScript = _values(125)
+    def ANATOLIAN_HIEROGLYPHS: UnicodeScript = _values(126)
+    def HATRAN: UnicodeScript = _values(127)
+    def MULTANI: UnicodeScript = _values(128)
+    def OLD_HUNGARIAN: UnicodeScript = _values(129)
+    def SIGNWRITING: UnicodeScript = _values(130)
+    def ADLAM: UnicodeScript = _values(131)
+    def BHAIKSUKI: UnicodeScript = _values(132)
+    def MARCHEN: UnicodeScript = _values(133)
+    def NEWA: UnicodeScript = _values(134)
+    def OSAGE: UnicodeScript = _values(135)
+    def TANGUT: UnicodeScript = _values(136)
+    def MASARAM_GONDI: UnicodeScript = _values(137)
+    def NUSHU: UnicodeScript = _values(138)
+    def SOYOMBO: UnicodeScript = _values(139)
+    def ZANABAZAR_SQUARE: UnicodeScript = _values(140)
+    def HANIFI_ROHINGYA: UnicodeScript = _values(141)
+    def OLD_SOGDIAN: UnicodeScript = _values(142)
+    def SOGDIAN: UnicodeScript = _values(143)
+    def DOGRA: UnicodeScript = _values(144)
+    def GUNJALA_GONDI: UnicodeScript = _values(145)
+    def MAKASAR: UnicodeScript = _values(146)
+    def MEDEFAIDRIN: UnicodeScript = _values(147)
+    def ELYMAIC: UnicodeScript = _values(148)
+    def NANDINAGARI: UnicodeScript = _values(149)
+    def NYIAKENG_PUACHUE_HMONG: UnicodeScript = _values(150)
+    def WANCHO: UnicodeScript = _values(151)
+    def YEZIDI: UnicodeScript = _values(152)
+    def CHORASMIAN: UnicodeScript = _values(153)
+    def DIVES_AKURU: UnicodeScript = _values(154)
+    def KHITAN_SMALL_SCRIPT: UnicodeScript = _values(155)
+    def VITHKUQI: UnicodeScript = _values(156)
+    def OLD_UYGHUR: UnicodeScript = _values(157)
+    def CYPRO_MINOAN: UnicodeScript = _values(158)
+    def TANGSA: UnicodeScript = _values(159)
+    def TOTO: UnicodeScript = _values(160)
+    def KAWI: UnicodeScript = _values(161)
+    def NAG_MUNDARI: UnicodeScript = _values(162)
+    def UNKNOWN: UnicodeScript = _values(163)
+    // END GENERATED: [unicode-scripts]
+
+    def values(): Array[UnicodeScript] = _values.clone()
+
+    @noinline
+    def valueOf(name: String): UnicodeScript =
+      Enum.valueOfGeneric(Predef.classOf[UnicodeScript], name, _values)
+
+    def of(codePoint: Int): UnicodeScript = {
+      if (!isValidCodePoint(codePoint))
+        throw new IllegalArgumentException(s"Invalid code point: $codePoint")
+      _values(UnicodeData.scriptIDOf(codePoint))
+    }
+
+    def forName(scriptName: String): UnicodeScript = {
+      val id = UnicodeData.scriptIDForName(scriptName)
+      if (id < 0)
+        throw new IllegalArgumentException(s"Unknown script name '$scriptName'")
+      _values(id)
+    }
+  }
+
   private[lang] final val CombiningClassIsNone = 0
   private[lang] final val CombiningClassIsAbove = 1
   private[lang] final val CombiningClassIsOther = 2

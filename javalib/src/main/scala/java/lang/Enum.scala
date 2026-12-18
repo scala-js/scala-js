@@ -38,5 +38,22 @@ abstract class Enum[E <: Enum[E]] protected (_name: String, _ordinal: Int)
   override protected final def finalize(): Unit = ()
 }
 
-// Not implemented:
-// def valueOf[T <: Enum[T]](enumType: Class[T], name:String): T
+object Enum {
+  private[java] def valueOfGeneric[T <: Enum[T]](cls: Class[T],
+      name: String, values: Array[T]): T = {
+    // scalastyle:off return
+    val len = values.length
+    var i = 0
+    while (i != len) {
+      val value = values(i)
+      if (value.name() == name)
+        return value
+      i += 1
+    }
+    throw new IllegalArgumentException(s"No enum constant ${cls.getName()}.$name")
+    // scalastyle:on return
+  }
+
+  // Not implemented:
+  // def valueOf[T <: Enum[T]](enumType: Class[T], name: String): T
+}
