@@ -27,9 +27,9 @@ jobs:
         git config --global core.eol lf
     - uses: actions/checkout@v3
     - name: Set up JDK ${{ matrix.java }}
-      uses: coursier/setup-action@v1
+      uses: coursier/setup-action@v3
       with:
-        jvm: temurin:1.${{ matrix.java }}
+        jvm: temurin:${{ matrix.java }}
         apps: sbt
     - uses: actions/setup-node@v4
       with:
