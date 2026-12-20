@@ -20,7 +20,7 @@ setJavaVersion() {
   java -version
 }
 
-SBT_ARGS="-J-Xmx5G"
+SBT_ARGS="-J-Xmx5G -J-Xss4m"
 
 # Define sbtretry and sbtnoretry
 
