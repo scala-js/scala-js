@@ -394,6 +394,9 @@ final class JavalibIRCleaner(baseDirectoryURI: URI) {
         case IntrinsicCall(LinkingInfoClass, `esVersionMethodName`, Nil) =>
           LinkTimeProperty(LinkTimeProperty.ESVersion)(IntType)
 
+        case IntrinsicCall(LinkingInfoClass, `moduleKindMethodName`, Nil) =>
+          LinkTimeProperty(LinkTimeProperty.ModuleKind)(IntType)
+
         case IntrinsicCall(LinkingInfoClass, `isWebAssemblyMethodName`, Nil) =>
           LinkTimeProperty(LinkTimeProperty.IsWebAssembly)(BooleanType)
 
@@ -698,6 +701,7 @@ object JavalibIRCleaner {
 
   // LinkingInfo
   private val esVersionMethodName = MethodName("esVersion", Nil, IntRef)
+  private val moduleKindMethodName = MethodName("moduleKind", Nil, IntRef)
   private val isWebAssemblyMethodName = MethodName("isWebAssembly", Nil, BooleanRef)
   private val linkerVersionMethodName = MethodName("linkerVersion", Nil, ClassRef(BoxedStringClass))
 

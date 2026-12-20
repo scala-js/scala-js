@@ -71,8 +71,8 @@ class LibrarySizeTest {
     )
 
     testLinkedSizes(
-      expectedFastLinkSize = 143413,
-      expectedFullLinkSize = 89281,
+      expectedFastLinkSize = 144642,
+      expectedFullLinkSize = 90259,
       classDefs,
       moduleInitializers = MainTestModuleInitializers
     )
