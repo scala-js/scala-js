@@ -2515,17 +2515,13 @@ object Build {
         def endsWith(file: File, suffix: String): Boolean =
           file.getPath.replace('\\', '/').endsWith(suffix)
 
-        def contains(file: File, substr: String): Boolean =
-          file.getPath.replace('\\', '/').contains(substr)
-
         // Blacklist of things that do not currently link under WasmModule
         val filteredSources: Seq[File] = if (!isWasmNoJS) {
           originalSources
         } else {
           originalSources
             .filter(f =>
-              !endsWith(f, "/URITest.scala") && // TODO implement without JS interop
-              !contains(f, "/testsuite/javalib/util/regex/") // TODO implement ju.regex.*
+              !endsWith(f, "/URITest.scala") // TODO implement without JS interop
             )
         }
 

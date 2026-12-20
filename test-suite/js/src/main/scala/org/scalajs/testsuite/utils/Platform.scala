@@ -87,13 +87,13 @@ object Platform {
   def hasCompliantModuleInit: Boolean = BuildInfo.compliantModuleInit
 
   def regexSupportsUnicodeCase: Boolean =
-    assumedESVersion >= ESVersion.ES2015
+    assumedESVersion >= ESVersion.ES2015 || isWasmModule
 
   def regexSupportsUnicodeCharacterClasses: Boolean =
-    assumedESVersion >= ESVersion.ES2018
+    assumedESVersion >= ESVersion.ES2018 || isWasmModule
 
   def regexSupportsLookBehinds: Boolean =
-    assumedESVersion >= ESVersion.ES2018
+    assumedESVersion >= ESVersion.ES2018 || isWasmModule
 
   def isNoModule: Boolean = BuildInfo.isNoModule
   def isESModule: Boolean = BuildInfo.isESModule
