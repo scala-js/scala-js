@@ -200,7 +200,7 @@ private[regex] object PatternCompiler {
     }
 
     @inline def isLetter(c: Char): Boolean =
-      (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+      Integer.unsigned_<((c | 0x20) - 'a', 26)
 
     @inline def isDigit(c: Char): Boolean =
       c >= '0' && c <= '9'
@@ -209,7 +209,7 @@ private[regex] object PatternCompiler {
       isLetter(c) || isDigit(c)
 
     @inline def isHexDigit(c: Char): Boolean =
-      isDigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')
+      isDigit(c) || Integer.unsigned_<((c | 0x20) - 'a', 6)
 
     @inline def parseInt(s: String, radix: Int): Int =
       js.Dynamic.global.parseInt(s, radix).asInstanceOf[Int]
