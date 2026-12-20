@@ -176,6 +176,30 @@ private[java] sealed abstract class IntFloatBits[I, F] {
   @inline final def mantissaBitsOf(bits: IntType): IntType = and(bits, mmask)
   @inline final def exponentOf(bits: IntType): Int = toInt32Wrap(shr(bits, mbits)) & emask
 
+  /** Decodes a bit pattern into sign, biased exponent, and *normalized* mantissa.
+   *
+   *  This method adds the implicit 1 bit to the mantissa for normal values,
+   *  and normalizes subnormal values (adapting the exponent consequently).
+   */
+  @inline
+  final def decodeFloatBits(bits: I): (Int, Int, I) = {
+    val sign = toInt32Wrap(shr(bits, bitSize - 1))
+    var exp = exponentOf(bits)
+    val mantissaBits = mantissaBitsOf(bits)
+
+    val mantissa = if (exp == 0) {
+      // Subnormal: normalize and adjust the exponent
+      val shift = clz(mantissaBits) - ebits
+      exp = 1 - shift
+      shl(mantissaBits, shift)
+    } else {
+      // Add implicit 1 bit
+      or(mantissaBits, shl(one, mbits))
+    }
+
+    (sign, exp, mantissa)
+  }
+
   @inline final def isFiniteBitPattern(bits: IntType): scala.Boolean = {
     val shiftedEmask = fromUnsignedInt32(emask) << mbits // constant
     (bits & shiftedEmask) !== shiftedEmask
