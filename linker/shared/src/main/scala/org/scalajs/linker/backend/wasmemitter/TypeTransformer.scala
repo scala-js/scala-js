@@ -131,9 +131,14 @@ object TypeTransformer {
       implicit ctx: WasmBaseContext): watpe.RefType = {
     val heapType: watpe.HeapType = ctx.getClassInfoOption(className) match {
       case Some(info) =>
+        def isHijackedClassWithBox: Boolean =
+          ctx.hijackedClassesWithBoxes.contains(className)
+
         if (className == BoxedStringClass)
           ctx.stringType.heapType
-        else if (info.isAncestorOfHijackedClass && !exact)
+        else if (className == BoxedDoubleClass)
+          watpe.HeapType.Any // can be an i31ref
+        else if (info.isAncestorOfHijackedClass && !exact && !isHijackedClassWithBox)
           watpe.HeapType.Any
         else if (!info.hasInstances)
           watpe.HeapType.None
@@ -151,7 +156,12 @@ object TypeTransformer {
 
   def transformPrimType(tpe: PrimType)(implicit ctx: WasmBaseContext): watpe.Type = {
     tpe match {
-      case UndefType   => watpe.RefType.any
+      case UndefType =>
+        if (ctx.hasJSInterop)
+          watpe.RefType.any
+        else
+          watpe.RefType(genTypeID.forClass(BoxedUnitClass))
+
       case BooleanType => watpe.Int32
       case ByteType    => watpe.Int32
       case ShortType   => watpe.Int32
