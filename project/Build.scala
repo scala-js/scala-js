@@ -2505,25 +2505,9 @@ object Build {
 
       Test / sources := {
         val originalSources = (Test / sources).value
-        val config = (Test / scalaJSLinkerConfig).value
-
-        val isWasmNoJS = config.moduleKind match {
-          case ModuleKind.WasmModule => true
-          case _                     => false
-        }
 
         def endsWith(file: File, suffix: String): Boolean =
           file.getPath.replace('\\', '/').endsWith(suffix)
-
-        // Blacklist of things that do not currently link under WasmModule
-        val filteredSources: Seq[File] = if (!isWasmNoJS) {
-          originalSources
-        } else {
-          originalSources
-            .filter(f =>
-              !endsWith(f, "/URITest.scala") // TODO implement without JS interop
-            )
-        }
 
         /* Blacklist LongTest.scala in FullOpt, because it generates so much
          * code, through optimizer-based generative programming, that Closure
@@ -2531,9 +2515,9 @@ object Build {
          */
         scalaJSStage.value match {
           case FastOptStage =>
-            filteredSources
+            originalSources
           case FullOptStage =>
-            filteredSources.filter(f => !endsWith(f, "compiler/LongTest.scala"))
+            originalSources.filter(f => !endsWith(f, "compiler/LongTest.scala"))
         }
       },
 

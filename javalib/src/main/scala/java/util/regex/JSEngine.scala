@@ -12,7 +12,7 @@
 
 package java.util.regex
 
-import java.util.function.Supplier
+import java.util.function.{Function, Supplier}
 
 import scala.scalajs.js
 import scala.scalajs.LinkingInfo
@@ -85,6 +85,9 @@ private[regex] object JSEngine extends Engine {
         false
     }
   }
+
+  @inline
+  def minimalFlags(): String = ""
 
   @inline
   def compile(pattern: String, flags: String): RegExp =
@@ -164,6 +167,16 @@ private[regex] object JSEngine extends Engine {
     regexp.exec(input)
 
   @inline
+  def test(regexp: RegExp, input: String): Boolean =
+    regexp.test(input)
+
+  @inline
+  def replaceAll(regexp: RegExp, input: String, replacer: Function[String, String]): String = {
+    import js.JSStringOps._
+    input.jsReplace(regexp, ((x: String) => replacer.apply(x)): js.Function1[String, String])
+  }
+
+  @inline
   def getIndex(result: ExecResult): Int =
     result.index
 
@@ -180,6 +193,10 @@ private[regex] object JSEngine extends Engine {
   @inline
   def setIndices(result: ExecResult, indices: IndicesArray): Unit =
     result.asInstanceOf[js.Dynamic].indices = indices
+
+  @inline
+  def hasGroupMatch(result: ExecResult, group: Int): Boolean =
+    Utils.undefOrIsDefined(result(group))
 
   @inline
   def getGroup(result: ExecResult, group: Int): String =

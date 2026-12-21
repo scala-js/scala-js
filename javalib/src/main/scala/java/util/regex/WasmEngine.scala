@@ -18,7 +18,7 @@ import java.lang.UnicodeData.{CodePointSet, simpleCaseFold}
 
 import java.util.{Arrays, ArrayList, HashMap, HashSet}
 import java.util.ScalaOps._
-import java.util.function.Supplier
+import java.util.function.{Function, Supplier}
 
 import scala.scalajs.LinkingInfo
 
@@ -66,6 +66,9 @@ private[regex] object WasmEngine extends Engine {
   @inline
   def featureTest(flags: String): Boolean = true
 
+  @inline
+  def minimalFlags(): String = "us"
+
   def compile(pattern: String, flags: String): RegExp = {
     @inline def hasFlag(flag: Char): Boolean = flags.indexOf(flag) >= 0
 
@@ -111,6 +114,29 @@ private[regex] object WasmEngine extends Engine {
     regexp.exec(input)
 
   @inline
+  def test(regexp: RegExp, input: String): Boolean = {
+    // https://tc39.es/ecma262/multipage/text-processing.html#sec-regexp.prototype.test
+    exec(regexp, input) != null
+  }
+
+  @noinline
+  def replaceAll(regexp: RegExp, input: String, replacer: Function[String, String]): String = {
+    regexp.lastIndex = 0
+
+    @inline @tailrec
+    def loop(acc: String): String = {
+      val start = regexp.lastIndex
+      val mtch = exec(regexp, input)
+      if (mtch == null)
+        acc + input.substring(start)
+      else
+        loop(acc + input.substring(start, mtch.indices(0)) + replacer(mtch.getGroup(0)))
+    }
+
+    loop("")
+  }
+
+  @inline
   def getIndex(result: ExecResult): Int =
     result.index
 
@@ -125,6 +151,10 @@ private[regex] object WasmEngine extends Engine {
   @inline
   def setIndices(result: ExecResult, indices: IndicesArray): Unit =
     ()
+
+  @inline
+  def hasGroupMatch(result: ExecResult, group: Int): Boolean =
+    getStart(result.indices, group) >= 0
 
   @inline
   def getGroup(result: ExecResult, group: Int): String =

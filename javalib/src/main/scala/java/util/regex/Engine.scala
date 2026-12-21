@@ -14,7 +14,7 @@ package java.util.regex
 
 import scala.language.higherKinds
 
-import java.util.function.Supplier
+import java.util.function.{Function, Supplier}
 
 import scala.scalajs.LinkingInfo
 import scala.scalajs.LinkingInfo.{moduleKind, ModuleKind}
@@ -29,7 +29,7 @@ import scala.scalajs.LinkingInfo.{moduleKind, ModuleKind}
  *  produced by `PatternCompiler`. `IndicesBuilder` contains a sort of spec for
  *  the allowed patterns.
  */
-private[regex] abstract class Engine {
+private[java] abstract class Engine {
 
   /** A choice of implementation of dictionaries (mutable maps from string to `V`).
    *
@@ -53,6 +53,14 @@ private[regex] abstract class Engine {
   /** Tests whether the engine supports the given flag string */
   def featureTest(flags: String): Boolean
 
+  /** Returns a minimal set of flags to use with this engine.
+   *
+   *  The resulting flags may include or not any subset of 's' and 'u'. This
+   *  method should only be used when compiling patterns tailored to be
+   *  agnostic to those two flags.
+   */
+  def minimalFlags(): String
+
   /** Compiles a pattern and flags into a `RegExp`, following `js.RegExp` semantics. */
   def compile(pattern: String, flags: String): RegExp
 
@@ -75,6 +83,17 @@ private[regex] abstract class Engine {
   /** Executes a compiled `RegExp`, as if by the `js.RegExp.exec()` specification. */
   def exec(regexp: RegExp, input: String): ExecResult
 
+  /** Tests a compiled `RegExp` against an input, as if by the `js.RegExp.test()` specification. */
+  def test(regexp: RegExp, input: String): Boolean
+
+  /** Replaces all occurrences of a compiled `RegExp` in an input, as if by a
+   *  JS call to `String.replace`.
+   *
+   *  The regexp must be compiled with the `g` flag. Otherwise, the behavior of
+   *  this method is unspecified.
+   */
+  def replaceAll(regexp: RegExp, input: String, replacer: Function[String, String]): String
+
   /** Gets `result.index`, as if by the `js.RegExp.ExecResult.index` specification. */
   def getIndex(result: ExecResult): Int
 
@@ -95,6 +114,9 @@ private[regex] abstract class Engine {
    *  returns a non-null value.
    */
   def setIndices(result: ExecResult, indices: IndicesArray): Unit
+
+  /** Tests whether the given group was matched. */
+  def hasGroupMatch(result: ExecResult, group: Int): Boolean
 
   /** Gets the substring of the input matched by the given group.
    *
@@ -121,7 +143,7 @@ private[regex] abstract class Engine {
   def getEnd(indices: IndicesArray, group: Int): Int
 }
 
-private[regex] object Engine {
+private[java] object Engine {
   val engine: Engine = {
     LinkingInfo.linkTimeIf[Engine](moduleKind == ModuleKind.WasmModule) {
       WasmEngine
