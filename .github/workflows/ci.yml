@@ -1,0 +1,75 @@
+# Port of the Jenkinsfile. The matrix and the task scripts live in
+# .github/ci/build-matrix.py, which mirrors the Jenkinsfile's structure.
+
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # This is the 1.x series: run nightly from Sunday to Friday
+    - cron: '17 1 * * 0-5'
+  workflow_dispatch:
+    inputs:
+      matrix:
+        description: 'The matrix to build (auto, quick, full)'
+        required: true
+        default: 'auto'
+        type: choice
+        options: [ auto, quick, full ]
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+    - uses: actions/checkout@v4
+    - name: Select matrix
+      id: matrix
+      run: |
+        echo "matrix=$(python3 .github/ci/build-matrix.py matrix '${{ inputs.matrix || 'auto' }}' '${{ github.event_name }}')" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: setup
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up JDK ${{ matrix.java }}
+      uses: coursier/setup-action@v3
+      with:
+        jvm: temurin:${{ matrix.java }}
+        apps: sbt
+    - uses: coursier/cache-action@v6
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '26.x'
+
+    - name: Write CI script
+      env:
+        TASKDEF: ${{ matrix.taskdef }}
+      run: python3 .github/ci/build-matrix.py script "$TASKDEF" > "$RUNNER_TEMP/ciscript.sh"
+
+    # Like Jenkins' retry(2) { git clean; timeout(4h) { sh ciscript.sh } }
+    - name: Run CI script
+      env:
+        FULL_TASK_NAME: ${{ matrix.name }}
+      run: |
+        for attempt in 1 2; do
+          git clean -fdx && rm -rf partest/fetchedSources/
+          echo "$FULL_TASK_NAME" && cat "$RUNNER_TEMP/ciscript.sh"
+          if timeout 4h sh "$RUNNER_TEMP/ciscript.sh"; then
+            exit 0
+          fi
+          echo "Attempt $attempt failed"
+        done
+        exit 1
