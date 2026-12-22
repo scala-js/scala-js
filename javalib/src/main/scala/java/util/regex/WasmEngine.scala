@@ -424,8 +424,12 @@ private[regex] object WasmEngine extends Engine {
           import RepeatMatcher.MaxInfinity
 
           val max = matcher.max
+          val checkIndex = matcher.checkIndex
 
-          if (max == 0) {
+          if (index == checkIndex) {
+            val config = K.removeLastInternal()
+            loop(config.index, config.captures, config.continuations)
+          } else if (max == 0) {
             // Like EmptyMatcher
             loop(index, captures, kTail)
           } else {
@@ -434,16 +438,7 @@ private[regex] object WasmEngine extends Engine {
             val greedy = matcher.greedy
             val parenCount = matcher.parenCount
 
-            val nextTail = if (min == 0 && max == MaxInfinity) {
-              // fast path; avoids allocating a new RepeatMatcher and a new Cons node
-              conts
-            } else {
-              val nextMin = if (min == 0) 0 else min - 1
-              val nextMax = if (max == MaxInfinity) MaxInfinity else max - 1
-              val nextMatcher =
-                new RepeatMatcher(m, nextMin, nextMax, greedy, matcher.parenIndex, parenCount)
-              cons(nextMatcher, kTail)
-            }
+            val nextMax = if (max == MaxInfinity) MaxInfinity else max - 1
 
             val newCaptures =
               if (parenCount == 0) captures // fast path; avoids allocating a new Captures
@@ -451,13 +446,20 @@ private[regex] object WasmEngine extends Engine {
 
             if (min != 0) {
               // Like a MatchSequence
-              loop(index, newCaptures, cons(m, nextTail))
-            } else if (greedy) {
-              push(index, captures, kTail)
-              loop(index, newCaptures, cons(m, cons(new CheckMatcher(index), nextTail)))
+              val nextMatcher = new RepeatMatcher(m, min - 1, nextMax, greedy,
+                  matcher.parenIndex, parenCount, checkIndex)
+              loop(index, newCaptures, cons(m, cons(nextMatcher, kTail)))
             } else {
-              push(index, newCaptures, cons(m, cons(new CheckMatcher(index), nextTail)))
-              loop(index, captures, kTail)
+              val nextMatcher = new RepeatMatcher(m, 0, nextMax, greedy,
+                  matcher.parenIndex, parenCount, index)
+              val nextTail = cons(m, cons(nextMatcher, kTail))
+              if (greedy) {
+                push(index, captures, kTail)
+                loop(index, newCaptures, nextTail)
+              } else {
+                push(index, newCaptures, nextTail)
+                loop(index, captures, kTail)
+              }
             }
           }
 
@@ -704,7 +706,7 @@ private[regex] object WasmEngine extends Engine {
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-runtime-semantics-repeatmatcher-abstract-operation]]
    */
   private final class RepeatMatcher(val m: Matcher, val min: Int, val max: Int,
-      val greedy: Boolean, val parenIndex: Int, val parenCount: Int)
+      val greedy: Boolean, val parenIndex: Int, val parenCount: Int, val checkIndex: Int)
       extends Matcher(KindRepeatMatcher) {
 
     import RepeatMatcher._
@@ -776,7 +778,7 @@ private[regex] object WasmEngine extends Engine {
 
   private def makeRepeatMatcher(m: Matcher, min: Int, max: Int,
       greedy: Boolean, possessive: Boolean, parenIndex: Int, parenCount: Int): Matcher = {
-    val repeatMatcher = new RepeatMatcher(m, min, max, greedy, parenIndex, parenCount)
+    val repeatMatcher = new RepeatMatcher(m, min, max, greedy, parenIndex, parenCount, -1)
     if (possessive)
       new AtomicMatcher(repeatMatcher)
     else
