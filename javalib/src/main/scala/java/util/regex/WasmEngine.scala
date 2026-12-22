@@ -410,17 +410,8 @@ private[regex] object WasmEngine extends Engine {
             loop(config.index, config.captures, config.continuations)
           }
 
-        /*case KindMatchAlternatives =>
-          val matcher = matcher0.asInstanceOf[MatchAlternatives]
-          val alts = matcher.ms
-          var i = alts.length - 1
-          while (i >= 0) {
-            push(index, captures, cons(alts(i), kTail))
-            i -= 1
-          }*/
-
         case KindMatchAlternatives =>
-          val matcher = matcher0.asInstanceOf[MatchAlternatives2]
+          val matcher = matcher0.asInstanceOf[MatchAlternatives]
           push(index, captures, cons(matcher.m2, kTail))
           loop(index, captures, cons(matcher.m1, kTail))
 
@@ -720,9 +711,6 @@ private[regex] object WasmEngine extends Engine {
    */
   private sealed abstract class Matcher(val kind: Int) {
     def apply(x: MatchState, c: MatchContinuation): MatchResult
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit
   }
 
   private final val KindLiteralMatcher = 0
@@ -793,49 +781,6 @@ private[regex] object WasmEngine extends Engine {
         }
       }
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-
-      val max = this.max
-
-      if (max == 0) {
-        // Like EmptyMatcher
-        K.add(new Configuration(index, captures, kTail))
-      } else {
-        val m = this.m
-        val min = this.min
-        val greedy = this.greedy
-        val parenIndex = this.parenIndex
-        val parenCount = this.parenCount
-
-        val nextMatcher = if (min == 0 && max == MaxInfinity) {
-          // fast path; avoids allocating a new RepeatMatcher
-          this
-        } else {
-          val nextMin = if (min == 0) 0 else min - 1
-          val nextMax = if (max == MaxInfinity) MaxInfinity else max - 1
-          new RepeatMatcher(m, nextMin, nextMax, greedy, parenIndex, parenCount)
-        }
-
-        val newCaptures =
-          if (parenCount == 0) captures // fast path; avoids allocatin a new Captures
-          else captures.erase(parenIndex, parenCount)
-
-        if (min != 0) {
-          // Like a MatchSequence
-          K.add(new Configuration(index, newCaptures, cons(m, cons(nextMatcher, kTail))))
-        } else if (greedy) {
-          K.add(new Configuration(index, captures, kTail))
-          K.add(new Configuration(index, newCaptures,
-              cons(m, cons(new CheckMatcher(index), cons(nextMatcher, kTail)))))
-        } else {
-          K.add(new Configuration(index, newCaptures,
-              cons(m, cons(new CheckMatcher(index), cons(nextMatcher, kTail)))))
-          K.add(new Configuration(index, captures, kTail))
-        }
-      }
-    }
   }
 
   private object RepeatMatcher {
@@ -844,15 +789,8 @@ private[regex] object WasmEngine extends Engine {
     final val MaxInfinity = -1
   }
 
-  private final class CheckMatcher(val checkIndex: Int)
-      extends Matcher(KindCheckMatcher) {
+  private final class CheckMatcher(val checkIndex: Int) extends Matcher(KindCheckMatcher) {
     def apply(x: MatchState, c: MatchContinuation): MatchResult = null
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      /*if (index != checkIndex)
-        K.add(new Configuration(index, captures, cons(m, kTail)))*/
-    }
   }
 
   /** Matcher for an atomic group.
@@ -870,16 +808,6 @@ private[regex] object WasmEngine extends Engine {
         case Failure       => Failure
       }
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      coreAlgorithm(m, input, index, captures) match {
-        case success: MatchState =>
-          K.add(new Configuration(success.endIndex, success.captures, kTail))
-        case Failure =>
-          ()
-      }
-    }
   }
 
   private def makeRepeatMatcher(m: Matcher, min: Int, max: Int,
@@ -894,11 +822,6 @@ private[regex] object WasmEngine extends Engine {
   /** A forward literal matcher. */
   private object EmptyMatcher extends Matcher(KindEmptyMatcher) {
     def apply(x: MatchState, c: MatchContinuation): MatchResult = c(x)
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      K.add(new Configuration(index, captures, kTail))
-    }
   }
 
   /** An alternatives node such as `ab|cd`.
@@ -908,47 +831,7 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchtwoalternatives]]
    */
-  /*private final class MatchAlternatives(val ms: Array[Matcher])
-      extends Matcher(KindMatchAlternatives) {
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      // scalastyle:off return
-
-      val ms = this.ms // local copy
-      val len = ms.length
-      var i = 0
-      while (i != len) {
-        ms(i)(x, c) match {
-          case r: MatchState =>
-            return r
-          case Failure =>
-            () // continue
-        }
-        i += 1
-      }
-      Failure
-
-      // scalastyle:on return
-    }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      val alts = ms
-      var i = alts.length - 1
-      while (i >= 0) {
-        K.add(new Configuration(index, captures, cons(alts(i), kTail)))
-        i -= 1
-      }
-    }
-  }*/
-
-  /** An alternatives node such as `ab|cd`.
-   *
-   *  Generalized to `n >= 0` alternatives from `MatchTwoAlternatives`.
-   *  When `n == 0`, this matcher always fails.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchtwoalternatives]]
-   */
-  private final class MatchAlternatives2(val m1: Matcher, val m2: Matcher)
+  private final class MatchAlternatives(val m1: Matcher, val m2: Matcher)
       extends Matcher(KindMatchAlternatives) {
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       m1(x, c) match {
@@ -958,21 +841,14 @@ private[regex] object WasmEngine extends Engine {
           m2(x, c)
       }
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      K.add(new Configuration(index, captures, cons(m2, kTail)))
-      K.add(new Configuration(index, captures, cons(m1, kTail)))
-    }
   }
 
   private def makeAlternativesMatcher(alternatives: ArrayList[Matcher]): Matcher = {
-    // new MatchAlternatives(alternatives.toArray(new Array[Matcher](alternatives.size())))
     val size = alternatives.size()
     var result = alternatives.get(size - 1)
     var i = size - 2
     while (i >= 0) {
-      result = new MatchAlternatives2(alternatives.get(i), result)
+      result = new MatchAlternatives(alternatives.get(i), result)
       i -= 1
     }
     result
@@ -989,11 +865,6 @@ private[regex] object WasmEngine extends Engine {
           { y =>
             m2(y, c)
           })
-    }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      K.add(new Configuration(index, captures, cons(m1, cons(m2, kTail))))
     }
   }
 
@@ -1029,12 +900,6 @@ private[regex] object WasmEngine extends Engine {
       else
         Failure
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      if (index == 0)
-        K.add(new Configuration(index, captures, kTail))
-    }
   }
 
   /** `$` assertion.
@@ -1047,12 +912,6 @@ private[regex] object WasmEngine extends Engine {
         c(x)
       else
         Failure
-    }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      if (index == input.length())
-        K.add(new Configuration(index, captures, kTail))
     }
   }
 
@@ -1071,16 +930,6 @@ private[regex] object WasmEngine extends Engine {
         c(x)
       else
         Failure
-    }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      import WordBoundaryAssertion._
-      val a = isWordChar(input, index - 1)
-      val b = isWordChar(input, index)
-      val isBoundary = a != b
-      if (isBoundary != negated)
-        K.add(new Configuration(index, captures, kTail))
     }
   }
 
@@ -1111,16 +960,6 @@ private[regex] object WasmEngine extends Engine {
           c(MatchState(x.input, x.endIndex, r.captures))
       }
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      coreAlgorithm(m, input, index, captures) match {
-        case success: MatchState =>
-          K.add(new Configuration(index, success.captures, kTail))
-        case Failure =>
-          ()
-      }
-    }
   }
 
   /** A negative look-around group of the form `(?! )` or `(?<! )`.
@@ -1136,16 +975,6 @@ private[regex] object WasmEngine extends Engine {
           Failure
         case Failure =>
           c(x)
-      }
-    }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      coreAlgorithm(m, input, index, captures) match {
-        case success: MatchState =>
-          ()
-        case Failure =>
-          K.add(new Configuration(index, captures, kTail))
       }
     }
   }
@@ -1164,14 +993,6 @@ private[regex] object WasmEngine extends Engine {
       else
         Failure
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      val literal = this.literal
-      val endIndex = index + literal.length()
-      if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex))
-        K.add(new Configuration(endIndex, captures, kTail))
-    }
   }
 
   /** A backward literal matcher. */
@@ -1188,14 +1009,6 @@ private[regex] object WasmEngine extends Engine {
         Failure
       }
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      val literal = this.literal
-      val endIndex = index - literal.length()
-      if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex))
-        K.add(new Configuration(endIndex, captures, kTail))
-    }
   }
 
   /** The `.` matcher, which matches any single code point.
@@ -1210,22 +1023,6 @@ private[regex] object WasmEngine extends Engine {
       else
         Failure
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      @inline
-      def indexPlusOneCodePoint(): Int = {
-        if (Character.isHighSurrogate(input.charAt(index)) && // unlikely
-            index < input.length() - 1 && Character.isLowSurrogate(input.charAt(index + 1))) {
-          index + 2
-        } else {
-          index + 1
-        }
-      }
-
-      if (index < input.length())
-        K.add(new Configuration(indexPlusOneCodePoint(), captures, kTail))
-    }
   }
 
   /** Backward `.` matcher, which matches any single code point.
@@ -1239,22 +1036,6 @@ private[regex] object WasmEngine extends Engine {
         c(MatchState(input, input.offsetByCodePoints(endIndex, -1), captures))
       else
         Failure
-    }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      @inline
-      def indexMinusOneCodePoint(): Int = {
-        if (Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
-            index > 1 && Character.isHighSurrogate(input.charAt(index - 2))) {
-          index - 2
-        } else {
-          index - 1
-        }
-      }
-
-      if (index > 0)
-        K.add(new Configuration(indexMinusOneCodePoint(), captures, kTail))
     }
   }
 
@@ -1282,17 +1063,6 @@ private[regex] object WasmEngine extends Engine {
           c(MatchState(input, e + Character.charCount(ch), x.captures))
       }
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      if (index < input.length()) {
-        val cp = input.codePointAt(index)
-        val folded = if (unicodeIgnoreCase) simpleCaseFold(cp) else cp
-        val found = set.contains(folded)
-        if (found != invert)
-          K.add(new Configuration(index + Character.charCount(cp), captures, kTail))
-      }
-    }
   }
 
   /** Backward Matcher for a `CodePointSet`.
@@ -1317,17 +1087,6 @@ private[regex] object WasmEngine extends Engine {
           Failure
         else
           c(MatchState(input, e - Character.charCount(ch), x.captures))
-      }
-    }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      if (index > 0) {
-        val cp = input.codePointBefore(index)
-        val folded = if (unicodeIgnoreCase) simpleCaseFold(cp) else cp
-        val found = set.contains(folded)
-        if (found != invert)
-          K.add(new Configuration(index - Character.charCount(cp), captures, kTail))
       }
     }
   }
@@ -1357,38 +1116,17 @@ private[regex] object WasmEngine extends Engine {
             c(MatchState(y.input, ye, cap))
           })
     }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      val recordCaptureMatcher = new RecordCaptureMatcher(index, number)
-      K.add(new Configuration(index, captures, cons(m, cons(recordCaptureMatcher, kTail))))
-    }
   }
 
   private final class RecordCaptureMatcher(val origIndex: Int, val groupNumber: Int)
       extends Matcher(KindRecordCaptureMatcher) {
     def apply(x: MatchState, c: MatchContinuation): MatchResult = null
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      val origIndex = this.origIndex
-      val groupNumber = this.groupNumber
-      val newCaptures =
-        if (index >= origIndex) captures.set(groupNumber, origIndex, index)
-        else captures.set(groupNumber, index, origIndex)
-      K.add(new Configuration(index, newCaptures, kTail))
-    }
   }
 
   /** An explicit non-capturing group meant to prevent unintended fusion. */
   private final class NonCapturingGroupMatcher(val m: Matcher)
       extends Matcher(KindNonCapturingGroupMatcher) {
     def apply(x: MatchState, c: MatchContinuation): MatchResult = m(x, c)
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      K.add(new Configuration(index, captures, cons(m, kTail)))
-    }
   }
 
   /** A back reference.
@@ -1428,26 +1166,6 @@ private[regex] object WasmEngine extends Engine {
           else
             Failure
         }
-      }
-    }
-
-    def process(input: String, index: Int, captures: Captures,
-        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      val ref = captures.get(groupNumber)
-      if (ref._1 < 0) {
-        // That group was not matched; match an empty string
-        K.add(new Configuration(index, captures, kTail))
-      } else {
-        val refStart = ref._1
-        val refLen = ref._2 - refStart
-
-        val forward = this.forward
-        val endIndex = if (forward) index + refLen else index - refLen
-        val lookAt = if (forward) index else endIndex
-
-        // regionMatches returns false on out-of-bounds
-        if (input.regionMatches(unicodeIgnoreCase, lookAt, input, refStart, refLen))
-          K.add(new Configuration(endIndex, captures, kTail))
       }
     }
   }
