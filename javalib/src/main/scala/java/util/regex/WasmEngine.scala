@@ -394,8 +394,10 @@ private[regex] object WasmEngine extends Engine {
             loop(min2, max2, y, c)
           }
         }
-        val cap = x.captures.erase(parenIndex, parenCount)
-        val xr = MatchState(x.input, x.endIndex, cap)
+
+        val xr =
+          if (parenCount == 0) x
+          else MatchState(x.input, x.endIndex, x.captures.erase(parenIndex, parenCount))
 
         if (min != 0) {
           m(xr, d)
