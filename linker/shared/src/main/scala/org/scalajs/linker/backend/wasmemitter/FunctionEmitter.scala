@@ -3489,52 +3489,85 @@ private class FunctionEmitter private (
   private def genMatch(tree: Match, expectedType: Type): Type = {
     val Match(selector, cases, defaultBody) = tree
 
-    val selectorLocal = addSyntheticLocal(transformSingleType(selector.tpe))
+    val minIntCaseForBrTable = if (selector.tpe != IntType) {
+      None
+    } else {
+      val intValues = cases.flatMap(_._1.map(_.asInstanceOf[IntLiteral].value))
+      val min = intValues.min
+      val max = intValues.max
+      if (max - min < 128)
+        Some(min)
+      else
+        None
+    }
 
-    genTreeAuto(selector)
+    val transformedResultType = transformResultType(expectedType)
 
-    markPosition(tree)
+    minIntCaseForBrTable match {
+      case None =>
+        val selectorLocal = addSyntheticLocal(transformSingleType(selector.tpe))
 
-    fb += wa.LocalSet(selectorLocal)
+        genTreeAuto(selector)
+        markPosition(tree)
+        fb += wa.LocalSet(selectorLocal)
 
-    fb.block(transformResultType(expectedType)) { doneLabel =>
-      fb.block() { defaultLabel =>
-        val caseLabels = cases.map(c => c._1 -> fb.genLabel())
-        for (caseLabel <- caseLabels)
-          fb += wa.Block(wa.BlockType.ValueType(), Some(caseLabel._2))
+        fb.block(transformedResultType) { doneLabel =>
+          fb.block() { defaultLabel =>
+            val caseLabels = cases.map(c => c._1 -> fb.genLabel())
+            for (caseLabel <- caseLabels)
+              fb += wa.Block(wa.BlockType.ValueType(), Some(caseLabel._2))
 
-        for {
-          (matchableLiterals, label) <- caseLabels
-          matchableLiteral <- matchableLiterals
-        } {
-          markPosition(matchableLiteral)
-          fb += wa.LocalGet(selectorLocal)
-          matchableLiteral match {
-            case IntLiteral(value) =>
-              fb += wa.I32Const(value)
-              fb += wa.I32Eq
-              fb += wa.BrIf(label)
-            case StringLiteral(value) =>
-              fb ++= ctx.stringPool.getConstantStringInstr(value)
-              genStringEquals()
-              fb += wa.BrIf(label)
-            case Null() =>
-              fb += wa.RefIsNull
-              fb += wa.BrIf(label)
+            for {
+              (matchableLiterals, label) <- caseLabels
+              matchableLiteral <- matchableLiterals
+            } {
+              markPosition(matchableLiteral)
+              fb += wa.LocalGet(selectorLocal)
+              matchableLiteral match {
+                case IntLiteral(value) =>
+                  fb += wa.I32Const(value)
+                  fb += wa.I32Eq
+                  fb += wa.BrIf(label)
+                case StringLiteral(value) =>
+                  fb ++= ctx.stringPool.getConstantStringInstr(value)
+                  genStringEquals()
+                  fb += wa.BrIf(label)
+                case Null() =>
+                  fb += wa.RefIsNull
+                  fb += wa.BrIf(label)
+              }
+            }
+            fb += wa.Br(defaultLabel)
+
+            for {
+              (caseLabel, (_, caseBody)) <- caseLabels.zip(cases).reverse
+            } {
+              markPosition(caseBody)
+              fb += wa.End
+              genTree(caseBody, expectedType)
+              fb += wa.Br(doneLabel)
+            }
           }
+          genTree(defaultBody, expectedType)
         }
-        fb += wa.Br(defaultLabel)
 
-        for {
-          (caseLabel, (_, caseBody)) <- caseLabels.zip(cases).reverse
-        } {
-          markPosition(caseBody)
-          fb += wa.End
-          genTree(caseBody, expectedType)
-          fb += wa.Br(doneLabel)
+      case Some(minIntCase) =>
+        val clauses: List[(List[Int], () => Unit)] = for {
+          (alts, body) <- cases
+        } yield {
+          val offsetAltValues = alts.map(_.asInstanceOf[IntLiteral].value - minIntCase)
+          (offsetAltValues, () => genTree(body, expectedType))
         }
-      }
-      genTree(defaultBody, expectedType)
+        fb.switch(watpe.FunctionType(Nil, transformedResultType)) { () =>
+          genTree(selector, IntType)
+          markPosition(tree)
+          if (minIntCase != 0) {
+            fb += wa.I32Const(-minIntCase)
+            fb += wa.I32Add
+          }
+        }(clauses: _*) { () =>
+          genTree(defaultBody, expectedType)
+        }
     }
 
     if (expectedType == NothingType)
