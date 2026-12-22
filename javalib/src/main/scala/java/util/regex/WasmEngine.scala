@@ -340,6 +340,8 @@ private[regex] object WasmEngine extends Engine {
       val continuations: ContinuationCons // nullable
   )
 
+  private val FailedConfiguration = new Configuration(-1, null, null)
+
   private def coreAlgorithm(root: Matcher, input: String, startIndex: Int,
       startCaptures: Captures): MatchResult = {
     // https://algorithm.tamnd.com/backtracking-regex-matching/
@@ -349,6 +351,7 @@ private[regex] object WasmEngine extends Engine {
     val inputLen = input.length()
 
     val K = new java.util.ArrayList[Configuration](4)
+    K.add(FailedConfiguration)
 
     @inline def push(index: Int, captures: Captures, conts: ContinuationCons): Unit =
       K.add(new Configuration(index, captures, conts))
@@ -356,7 +359,7 @@ private[regex] object WasmEngine extends Engine {
     @inline @tailrec
     def loop(index: Int, captures: Captures, conts: ContinuationCons): MatchResult = {
       if (conts == null)
-        return new MatchState(input, index, captures)
+        return (if (index >= 0) new MatchState(input, index, captures) else Failure)
 
       @inline
       def indexPlusOneCodePoint(): Int = {
@@ -390,8 +393,6 @@ private[regex] object WasmEngine extends Engine {
           val endIndex = index + literal.length()
           if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex)) {
             loop(endIndex, captures, kTail)
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -403,8 +404,6 @@ private[regex] object WasmEngine extends Engine {
           val endIndex = index - literal.length()
           if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex)) {
             loop(endIndex, captures, kTail)
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -466,8 +465,6 @@ private[regex] object WasmEngine extends Engine {
           val matcher = matcher0.asInstanceOf[CheckMatcher]
           if (index != matcher.checkIndex) {
             loop(index, captures, kTail)
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -479,19 +476,13 @@ private[regex] object WasmEngine extends Engine {
             case success: MatchState =>
               loop(success.endIndex, success.captures, kTail)
             case Failure =>
-              if (K.isEmpty()) {
-                Failure
-              } else {
-                val config = K.removeLastInternal()
-                loop(config.index, config.captures, config.continuations)
-              }
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.continuations)
           }
 
         case KindCaretAssertion =>
           if (index == 0) {
             loop(index, captures, kTail)
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -500,8 +491,6 @@ private[regex] object WasmEngine extends Engine {
         case KindDollarAssertion =>
           if (index == inputLen) {
             loop(index, captures, kTail)
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -515,8 +504,6 @@ private[regex] object WasmEngine extends Engine {
           val isBoundary = a != b
           if (isBoundary != matcher.negated) {
             loop(index, captures, kTail)
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -540,8 +527,6 @@ private[regex] object WasmEngine extends Engine {
             // regionMatches returns false on out-of-bounds
             if (input.regionMatches(matcher.unicodeIgnoreCase, lookAt, input, refStart, refLen)) {
               loop(endIndex, captures, kTail)
-            } else if (K.isEmpty()) {
-              Failure
             } else {
               val config = K.removeLastInternal()
               loop(config.index, config.captures, config.continuations)
@@ -554,24 +539,16 @@ private[regex] object WasmEngine extends Engine {
             case success: MatchState =>
               loop(index, success.captures, kTail)
             case Failure =>
-              if (K.isEmpty()) {
-                Failure
-              } else {
-                val config = K.removeLastInternal()
-                loop(config.index, config.captures, config.continuations)
-              }
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.continuations)
           }
 
         case KindNegativeLookAroundMatcher =>
           val matcher = matcher0.asInstanceOf[NegativeLookAroundMatcher]
           coreAlgorithm(matcher.m, input, index, captures) match {
             case success: MatchState =>
-              if (K.isEmpty()) {
-                Failure
-              } else {
-                val config = K.removeLastInternal()
-                loop(config.index, config.captures, config.continuations)
-              }
+              val config = K.removeLastInternal()
+              loop(config.index, config.captures, config.continuations)
             case Failure =>
               loop(index, captures, kTail)
           }
@@ -579,8 +556,6 @@ private[regex] object WasmEngine extends Engine {
         case KindForwardDotMatcher =>
           if (index < inputLen) {
             loop(indexPlusOneCodePoint(), captures, kTail)
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -589,8 +564,6 @@ private[regex] object WasmEngine extends Engine {
         case KindBackwardDotMatcher =>
           if (index > 0) {
             loop(indexMinusOneCodePoint(), captures, kTail)
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -605,14 +578,10 @@ private[regex] object WasmEngine extends Engine {
             val found = matcher.set.contains(folded)
             if (found != matcher.invert) {
               loop(index + Character.charCount(cp), captures, kTail)
-            } else if (K.isEmpty()) {
-              Failure
             } else {
               val config = K.removeLastInternal()
               loop(config.index, config.captures, config.continuations)
             }
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
@@ -627,14 +596,10 @@ private[regex] object WasmEngine extends Engine {
             val found = matcher.set.contains(folded)
             if (found != matcher.invert) {
               loop(index - Character.charCount(cp), captures, kTail)
-            } else if (K.isEmpty()) {
-              Failure
             } else {
               val config = K.removeLastInternal()
               loop(config.index, config.captures, config.continuations)
             }
-          } else if (K.isEmpty()) {
-            Failure
           } else {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
