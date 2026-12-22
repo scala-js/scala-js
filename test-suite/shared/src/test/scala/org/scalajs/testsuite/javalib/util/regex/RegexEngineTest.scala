@@ -2301,15 +2301,15 @@ class RegexEngineTest {
     val pattern = compile("(Foo(Bar)?)+")
     val matcher = pattern.matcher("FooBarFoo")
     assert(matcher.matches())
-    assertEquals(matcher.group(), "FooBarFoo")
-    assertEquals(matcher.groupCount(), 2)
-    assertEquals(matcher.group(1), "Foo")
+    assertEquals("FooBarFoo", matcher.group())
+    assertEquals(2, matcher.groupCount())
+    assertEquals("Foo", matcher.group(1))
 
     // This is not good, but I (sjrd) don't think there's anything we can do about it
     if (executingInJVM)
-      assertEquals(matcher.group(2), "Bar")
+      assertEquals("Bar", matcher.group(2))
     else
-      assertEquals(matcher.group(2), null)
+      assertEquals(null, matcher.group(2))
   }
 
   @Test def atomicGroups(): Unit = {
