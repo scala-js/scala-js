@@ -158,14 +158,10 @@ class ArrayList[E] private (innerInit: AnyRef, private var _size: Int)
     }
   }
 
-  // TODO Turn this into the public method removeLast() of JDK 21
+  // TODO Turn this into the public method removeLast() of JDK 21 (need to check empty case)
   private[util] def removeLastInternal(): E = {
-    val s = size()
-    if (s == 0)
-      throw new NoSuchElementException()
-
     linkTimeIf[E](isWebAssembly) {
-      val newSize = s - 1
+      val newSize = size() - 1
       val removed = innerWasm(newSize).asInstanceOf[E]
       innerWasm(newSize) = null // free reference for GC
       _size = newSize
