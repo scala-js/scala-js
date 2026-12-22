@@ -455,7 +455,7 @@ private[regex] object WasmEngine extends Engine {
             }
 
             val newCaptures =
-              if (parenCount == 0) captures // fast path; avoids allocatin a new Captures
+              if (parenCount == 0) captures // fast path; avoids allocating a new Captures
               else captures.erase(parenIndex, parenCount)
 
             if (min != 0) {
@@ -464,10 +464,10 @@ private[regex] object WasmEngine extends Engine {
             } else if (greedy) {
               push(index, captures, kTail)
               loop(index, newCaptures,
-                  cons(matcher.m, cons(new CheckMatcher(nextMatcher, index), kTail)))
+                  cons(matcher.m, cons(new CheckMatcher(index), cons(nextMatcher, kTail))))
             } else {
               push(index, newCaptures,
-                  cons(matcher.m, cons(new CheckMatcher(nextMatcher, index), kTail)))
+                  cons(matcher.m, cons(new CheckMatcher(index), cons(nextMatcher, kTail))))
               loop(index, captures, kTail)
             }
           }
@@ -475,7 +475,7 @@ private[regex] object WasmEngine extends Engine {
         case KindCheckMatcher =>
           val matcher = matcher0.asInstanceOf[CheckMatcher]
           if (index != matcher.checkIndex) {
-            loop(index, captures, cons(matcher.m, kTail))
+            loop(index, captures, kTail)
           } else if (K.isEmpty()) {
             Failure
           } else {
@@ -828,10 +828,10 @@ private[regex] object WasmEngine extends Engine {
         } else if (greedy) {
           K.add(new Configuration(index, captures, kTail))
           K.add(new Configuration(index, newCaptures,
-              cons(m, cons(new CheckMatcher(nextMatcher, index), kTail))))
+              cons(m, cons(new CheckMatcher(index), cons(nextMatcher, kTail)))))
         } else {
           K.add(new Configuration(index, newCaptures,
-              cons(m, cons(new CheckMatcher(nextMatcher, index), kTail))))
+              cons(m, cons(new CheckMatcher(index), cons(nextMatcher, kTail)))))
           K.add(new Configuration(index, captures, kTail))
         }
       }
@@ -844,14 +844,14 @@ private[regex] object WasmEngine extends Engine {
     final val MaxInfinity = -1
   }
 
-  private final class CheckMatcher(val m: RepeatMatcher, val checkIndex: Int)
+  private final class CheckMatcher(val checkIndex: Int)
       extends Matcher(KindCheckMatcher) {
     def apply(x: MatchState, c: MatchContinuation): MatchResult = null
 
     def process(input: String, index: Int, captures: Captures,
         K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
-      if (index != checkIndex)
-        K.add(new Configuration(index, captures, cons(m, kTail)))
+      /*if (index != checkIndex)
+        K.add(new Configuration(index, captures, cons(m, kTail)))*/
     }
   }
 
