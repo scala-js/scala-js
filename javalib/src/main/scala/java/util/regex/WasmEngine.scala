@@ -433,32 +433,31 @@ private[regex] object WasmEngine extends Engine {
             val m = matcher.m
             val min = matcher.min
             val greedy = matcher.greedy
-            val parenIndex = matcher.parenIndex
             val parenCount = matcher.parenCount
 
-            val nextMatcher = if (min == 0 && max == MaxInfinity) {
-              // fast path; avoids allocating a new RepeatMatcher
-              matcher
+            val nextTail = if (min == 0 && max == MaxInfinity) {
+              // fast path; avoids allocating a new RepeatMatcher and a new Cons node
+              conts
             } else {
               val nextMin = if (min == 0) 0 else min - 1
               val nextMax = if (max == MaxInfinity) MaxInfinity else max - 1
-              new RepeatMatcher(m, nextMin, nextMax, greedy, parenIndex, parenCount)
+              val nextMatcher =
+                new RepeatMatcher(m, nextMin, nextMax, greedy, matcher.parenIndex, parenCount)
+              cons(nextMatcher, kTail)
             }
 
             val newCaptures =
               if (parenCount == 0) captures // fast path; avoids allocating a new Captures
-              else captures.erase(parenIndex, parenCount)
+              else captures.erase(matcher.parenIndex, parenCount)
 
             if (min != 0) {
               // Like a MatchSequence
-              loop(index, newCaptures, cons(matcher.m, cons(nextMatcher, kTail)))
+              loop(index, newCaptures, cons(m, nextTail))
             } else if (greedy) {
               push(index, captures, kTail)
-              loop(index, newCaptures,
-                  cons(matcher.m, cons(new CheckMatcher(index), cons(nextMatcher, kTail))))
+              loop(index, newCaptures, cons(m, cons(new CheckMatcher(index), nextTail)))
             } else {
-              push(index, newCaptures,
-                  cons(matcher.m, cons(new CheckMatcher(index), cons(nextMatcher, kTail))))
+              push(index, newCaptures, cons(m, cons(new CheckMatcher(index), nextTail)))
               loop(index, captures, kTail)
             }
           }
