@@ -348,7 +348,7 @@ private[regex] object WasmEngine extends Engine {
 
     val inputLen = input.length()
 
-    val K = new java.util.ArrayList[Configuration]()
+    val K = new java.util.ArrayList[Configuration](4)
 
     def push(index: Int, captures: Captures, conts: ContinuationCons): Unit =
       K.add(new Configuration(index, captures, conts))
@@ -404,13 +404,17 @@ private[regex] object WasmEngine extends Engine {
           if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex))
             push(endIndex, captures, kTail)
 
-        case matcher: MatchAlternatives =>
+        /*case matcher: MatchAlternatives =>
           val alts = matcher.ms
           var i = alts.length - 1
           while (i >= 0) {
             push(index, captures, cons(alts(i), kTail))
             i -= 1
-          }
+          }*/
+
+        case matcher: MatchAlternatives2 =>
+          push(index, captures, cons(matcher.m2, kTail))
+          push(index, captures, cons(matcher.m1, kTail))
 
         case matcher: MatchSequence =>
           push(index, captures, cons(matcher.m1, cons(matcher.m2, kTail)))
@@ -585,14 +589,19 @@ private[regex] object WasmEngine extends Engine {
           if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex))
             push(endIndex, captures, kTail)
 
-        case KindMatchAlternatives =>
+        /*case KindMatchAlternatives =>
           val matcher = matcher0.asInstanceOf[MatchAlternatives]
           val alts = matcher.ms
           var i = alts.length - 1
           while (i >= 0) {
             push(index, captures, cons(alts(i), kTail))
             i -= 1
-          }
+          }*/
+
+        case KindMatchAlternatives =>
+          val matcher = matcher0.asInstanceOf[MatchAlternatives2]
+          push(index, captures, cons(matcher.m2, kTail))
+          push(index, captures, cons(matcher.m1, kTail))
 
         case KindMatchSequence =>
           val matcher = matcher0.asInstanceOf[MatchSequence]
@@ -999,7 +1008,7 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchtwoalternatives]]
    */
-  private final class MatchAlternatives(val ms: Array[Matcher])
+  /*private final class MatchAlternatives(val ms: Array[Matcher])
       extends Matcher(KindMatchAlternatives) {
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       // scalastyle:off return
@@ -1030,10 +1039,44 @@ private[regex] object WasmEngine extends Engine {
         i -= 1
       }
     }
+  }*/
+
+  /** An alternatives node such as `ab|cd`.
+   *
+   *  Generalized to `n >= 0` alternatives from `MatchTwoAlternatives`.
+   *  When `n == 0`, this matcher always fails.
+   *
+   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchtwoalternatives]]
+   */
+  private final class MatchAlternatives2(val m1: Matcher, val m2: Matcher)
+      extends Matcher(KindMatchAlternatives) {
+    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
+      m1(x, c) match {
+        case r: MatchState =>
+          r
+        case Failure =>
+          m2(x, c)
+      }
+    }
+
+    def process(input: String, index: Int, captures: Captures,
+        K: ArrayList[Configuration], kTail: ContinuationCons): Unit = {
+      K.add(new Configuration(index, captures, cons(m2, kTail)))
+      K.add(new Configuration(index, captures, cons(m1, kTail)))
+    }
   }
 
-  private def makeAlternativesMatcher(alternatives: ArrayList[Matcher]): Matcher =
-    new MatchAlternatives(alternatives.toArray(new Array[Matcher](alternatives.size())))
+  private def makeAlternativesMatcher(alternatives: ArrayList[Matcher]): Matcher = {
+    // new MatchAlternatives(alternatives.toArray(new Array[Matcher](alternatives.size())))
+    val size = alternatives.size()
+    var result = alternatives.get(size - 1)
+    var i = size - 2
+    while (i >= 0) {
+      result = new MatchAlternatives2(alternatives.get(i), result)
+      i -= 1
+    }
+    result
+  }
 
   /** A sequence of consecutive nodes.
    *
