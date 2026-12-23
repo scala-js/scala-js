@@ -246,6 +246,7 @@ object UnicodeDataGen {
     val lowerCaseRanges = computeCasingRanges(CasingOp.ToLowerCase)
     val upperCaseRanges = computeCasingRanges(CasingOp.ToUpperCase)
     val caseFoldingRanges = computeCasingRanges(CasingOp.CaseFold)
+    val caseFoldingLoopRanges = computeCaseFoldingLoopRanges()
 
     val casingCPBits = {
       val largestCasingCP = Math.max(lowerCaseRanges.last.firstCP, upperCaseRanges.last.firstCP)
@@ -330,6 +331,7 @@ object UnicodeDataGen {
     val lowerCasingTables = computeCasingTables(lowerCaseRanges, casingCPBits)
     val upperCasingTables = computeCasingTables(upperCaseRanges, casingCPBits)
     val caseFoldingTables = computeCasingTables(caseFoldingRanges, casingCPBits)
+    val caseFoldingLoopTables = computeCasingTables(caseFoldingLoopRanges, casingCPBits)
 
     // Apply the patches
 
@@ -353,6 +355,8 @@ object UnicodeDataGen {
       "uppercase-instructions" -> Patch.ArrayElements.hexInts(upperCasingTables.instructions),
       "casefolding-entries" -> Patch.ArrayElements.hexInts(caseFoldingTables.entries),
       "casefolding-instructions" -> Patch.ArrayElements.hexInts(caseFoldingTables.instructions),
+      "casefolding-loop-entries" -> Patch.ArrayElements.hexInts(caseFoldingLoopTables.entries),
+      "casefolding-loop-instructions" -> Patch.ArrayElements.hexInts(caseFoldingLoopTables.instructions),
       "case-ignorable-extra" -> Patch.ArrayElements(caseIgnorableExtra.map(formatCP(_))),
     )
   }
@@ -567,7 +571,8 @@ object UnicodeDataGen {
    *
    *  `AlternatingDelta` explicitly carries the same-parity delta. It is only
    *  valid to create one with the parity that will be implicit for the target
-   *  casing operation (+1 for lowercasing, -1 for uppercasing).
+   *  casing operation (+1 for lowercasing, -1 for uppercasing, and 0 for
+   *  case folding loops).
    */
   private sealed abstract class CasingInstr
 
@@ -672,6 +677,46 @@ object UnicodeDataGen {
     }
 
     b += nextEntry
+    b.result()
+  }
+
+  private def computeCaseFoldingLoopRanges(): Array[CasingEntry] = {
+    // Build a map of (folded -> cps) where cps are the code points that fold to folded
+    val loopSets = mutable.HashMap.empty[Int, List[Int]]
+    for (cp <- 0 to MAX_CODE_POINT) {
+      val folded = Character.toLowerCase(Character.toUpperCase(cp))
+      if (folded != cp)
+        loopSets(folded) = cp :: loopSets.getOrElse(folded, Nil)
+    }
+
+    // Build the map of (cp -> nextCPInFoldLoop), which is the function we ultimately implement
+    val nextCPInFoldLoop = mutable.HashMap.empty[Int, Int]
+    for ((folded, cps) <- loopSets) {
+      val loop = (folded :: cps).sorted
+      for ((cp, next) <- (loop.last :: loop.init).zip(loop))
+        nextCPInFoldLoop(cp) = next
+    }
+
+    def computeCPInstr(cp: Int): CasingInstr = {
+      val next = nextCPInFoldLoop.getOrElse(cp, cp)
+      val delta = next - cp
+      if (Math.abs(delta) == 1 && nextCPInFoldLoop.get(next).contains(cp))
+        CasingInstr.AlternatingDelta(0)
+      else
+        CasingInstr.SimpleDelta(delta)
+    }
+
+    // Build the ranges
+    val b = Array.newBuilder[CasingEntry]
+    var lastInstr = computeCPInstr(0)
+    b += CasingEntry(0, lastInstr)
+    for (cp <- 1 to MAX_CODE_POINT) {
+      val instr = computeCPInstr(cp)
+      if (instr != lastInstr) {
+        b += CasingEntry(cp, instr)
+        lastInstr = instr
+      }
+    }
     b.result()
   }
 
