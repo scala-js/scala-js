@@ -14,11 +14,11 @@ package java.util.regex
 
 import scala.annotation.{switch, tailrec}
 
-import java.lang.UnicodeData.{CodePointSet, simpleCaseFold}
+import java.lang.UnicodeData.{CodePointSet, simpleCaseFoldLoop}
 
 import java.util.{Arrays, ArrayList, HashMap, HashSet}
 import java.util.ScalaOps._
-import java.util.function.{Function, Supplier}
+import java.util.function.{Function, IntPredicate, Supplier}
 
 import scala.scalajs.LinkingInfo
 
@@ -325,6 +325,20 @@ private[regex] object WasmEngine extends Engine {
 
   private object Failure extends MatchResult
 
+  /** Does there exist a code point `x` in `cp`'s fold loop, other than `cp`, such that `f(x)`? */
+  @inline
+  private def existsInSimpleFoldLoopOf(cp: Int, f: IntPredicate): Boolean = {
+    // scalastyle:off return
+    var next = simpleCaseFoldLoop(cp)
+    while (next != cp) {
+      if (f.test(next))
+        return true
+      next = simpleCaseFoldLoop(next)
+    }
+    false
+    // scalastyle:on return
+  }
+
   private final class ContinuationCons(
       val node: Matcher,
       val next: ContinuationCons // nullable
@@ -576,8 +590,10 @@ private[regex] object WasmEngine extends Engine {
           // https://262.ecma-international.org/15.0/index.html#sec-compileatom
           if (index < inputLen) {
             val cp = input.codePointAt(index)
-            val folded = if (matcher.unicodeIgnoreCase) simpleCaseFold(cp) else cp
-            val found = matcher.set.contains(folded)
+            val found = {
+              matcher.set.contains(cp) ||
+              (matcher.unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, matcher.set.contains(_)))
+            }
             if (found != matcher.invert) {
               loop(index + Character.charCount(cp), captures, kTail)
             } else {
@@ -594,8 +610,10 @@ private[regex] object WasmEngine extends Engine {
           // https://262.ecma-international.org/15.0/index.html#sec-compileatom
           if (index > 0) {
             val cp = input.codePointBefore(index)
-            val folded = if (matcher.unicodeIgnoreCase) simpleCaseFold(cp) else cp
-            val found = matcher.set.contains(folded)
+            val found = {
+              matcher.set.contains(cp) ||
+              (matcher.unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, matcher.set.contains(_)))
+            }
             if (found != matcher.invert) {
               loop(index - Character.charCount(cp), captures, kTail)
             } else {
@@ -1056,13 +1074,15 @@ private[regex] object WasmEngine extends Engine {
       if (e >= input.length()) {
         Failure
       } else {
-        val ch = input.codePointAt(e)
-        val cc = if (unicodeIgnoreCase) simpleCaseFold(ch) else ch
-        val found = set.contains(cc)
+        val cp = input.codePointAt(e)
+        val found = {
+          set.contains(cp) ||
+          (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
+        }
         if (found == invert)
           Failure
         else
-          c(MatchState(input, e + Character.charCount(ch), x.captures))
+          c(MatchState(input, e + Character.charCount(cp), x.captures))
       }
     }
   }
@@ -1084,13 +1104,15 @@ private[regex] object WasmEngine extends Engine {
       if (e <= 0) {
         Failure
       } else {
-        val ch = input.codePointBefore(e)
-        val cc = if (unicodeIgnoreCase) simpleCaseFold(ch) else ch
-        val found = set.contains(cc)
+        val cp = input.codePointBefore(e)
+        val found = {
+          set.contains(cp) ||
+          (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
+        }
         if (found == invert)
           Failure
         else
-          c(MatchState(input, e - Character.charCount(ch), x.captures))
+          c(MatchState(input, e - Character.charCount(cp), x.captures))
       }
     }
   }
@@ -1432,7 +1454,7 @@ private[regex] object WasmEngine extends Engine {
     private def makeSingleCodePointMatcher(cp: Int, forward: Boolean): Matcher = {
       if (unicodeIgnoreCase) {
         makeCharacterSetMatcher(
-            CodePointSet.single(simpleCaseFold(cp)),
+            CodePointSet.single(cp),
             invert = false,
             unicodeIgnoreCase = true,
             forward)
@@ -1492,10 +1514,7 @@ private[regex] object WasmEngine extends Engine {
         }
       }
 
-      if (unicodeIgnoreCase)
-        result.mapBySimpleCaseFolding()
-      else
-        result
+      result
     }
 
     private def parseUnicodePropertyWithBraces(): CodePointSet = {
