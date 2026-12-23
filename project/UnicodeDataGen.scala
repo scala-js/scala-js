@@ -245,7 +245,6 @@ object UnicodeDataGen {
 
     val lowerCaseRanges = computeCasingRanges(CasingOp.ToLowerCase)
     val upperCaseRanges = computeCasingRanges(CasingOp.ToUpperCase)
-    val caseFoldingRanges = computeCasingRanges(CasingOp.CaseFold)
     val caseFoldingLoopRanges = computeCaseFoldingLoopRanges()
 
     val casingCPBits = {
@@ -330,7 +329,6 @@ object UnicodeDataGen {
 
     val lowerCasingTables = computeCasingTables(lowerCaseRanges, casingCPBits)
     val upperCasingTables = computeCasingTables(upperCaseRanges, casingCPBits)
-    val caseFoldingTables = computeCasingTables(caseFoldingRanges, casingCPBits)
     val caseFoldingLoopTables = computeCasingTables(caseFoldingLoopRanges, casingCPBits)
 
     // Apply the patches
@@ -353,8 +351,6 @@ object UnicodeDataGen {
       "lowercase-instructions" -> Patch.ArrayElements.hexInts(lowerCasingTables.instructions),
       "uppercase-entries" -> Patch.ArrayElements.hexInts(upperCasingTables.entries),
       "uppercase-instructions" -> Patch.ArrayElements.hexInts(upperCasingTables.instructions),
-      "casefolding-entries" -> Patch.ArrayElements.hexInts(caseFoldingTables.entries),
-      "casefolding-instructions" -> Patch.ArrayElements.hexInts(caseFoldingTables.instructions),
       "casefolding-loop-entries" -> Patch.ArrayElements.hexInts(caseFoldingLoopTables.entries),
       "casefolding-loop-instructions" -> Patch.ArrayElements.hexInts(caseFoldingLoopTables.instructions),
       "case-ignorable-extra" -> Patch.ArrayElements(caseIgnorableExtra.map(formatCP(_))),
@@ -532,35 +528,12 @@ object UnicodeDataGen {
     b.result()
   }
 
-  /** Casing operation, one of toLowerCase, toUpperCase, or caseFold.
-   *
-   *  The JDK has a non-standard definition of case folding. It defines it as
-   *  `toLowerCase(toLowerCase(codePoint))`. There is no full folding version.
-   *
-   *  This is different from Unicode case folding for 178 code points as
-   *  Unicode v17. However, the impact on actual case-insensitive comparison
-   *  is limited to few code points:
-   *
-   *  - the 4 'i's (uppercase/lowercase and with/without dot)
-   *  - 0x1fd3 v 0x0390
-   *  - 0x1fe3 v 0x03b0
-   *  - 0xfb05 v 0xfb06
-   *
-   *  Currently, we use the JDK semantics, because they are easy to implement
-   *  in a manner that is consistent with the exact Unicode version used by
-   *  the reference JDK.
-   *
-   *  However, arguably we should use the Unicode definition, computable from
-   *  the `CaseFolding.txt` file. We use the case folding tables for our regex
-   *  engine, and it mimics the semantics of a JS `RegExp`, which follows the
-   *  correct Unicode definition.
-   */
+  /** Casing operation, one of toLowerCase or toUpperCase. */
   sealed abstract class CasingOp(val alternatingDelta: Int, val simpleOnly: Boolean)
 
   object CasingOp {
     case object ToLowerCase extends CasingOp(+1, false)
     case object ToUpperCase extends CasingOp(-1, false)
-    case object CaseFold extends CasingOp(+1, true)
   }
 
   /** Casing "instruction", as described in `UnicodeData.scala` under "Casing algorithms".
@@ -618,14 +591,12 @@ object UnicodeDataGen {
       val simpleMapping = casingOp match {
         case CasingOp.ToLowerCase => Character.toLowerCase(cp)
         case CasingOp.ToUpperCase => Character.toUpperCase(cp)
-        case CasingOp.CaseFold    => Character.toLowerCase(Character.toUpperCase(cp))
       }
       val simpleMappingStr = Character.toString(simpleMapping)
 
       val fullMapping = casingOp match {
         case CasingOp.ToLowerCase => cpStr.toLowerCase()
         case CasingOp.ToUpperCase => cpStr.toUpperCase()
-        case CasingOp.CaseFold    => simpleMappingStr
       }
 
       if (fullMapping == simpleMappingStr) {
@@ -681,6 +652,28 @@ object UnicodeDataGen {
   }
 
   private def computeCaseFoldingLoopRanges(): Array[CasingEntry] = {
+    /* The JDK has a non-standard definition of case folding. It defines it as
+     * `toLowerCase(toLowerCase(codePoint))`. There is no full folding version.
+     *
+     * This is different from Unicode case folding for 178 code points as
+     * Unicode v17. However, the impact on actual case-insensitive comparison
+     * is limited to few code points:
+     *
+     * - the 4 'i's (uppercase/lowercase and with/without dot)
+     * - 0x1fd3 v 0x0390
+     * - 0x1fe3 v 0x03b0
+     * - 0xfb05 v 0xfb06
+     *
+     * Currently, we use the JDK semantics, because they are easy to implement
+     * in a manner that is consistent with the exact Unicode version used by
+     * the reference JDK.
+     *
+     * However, arguably we should use the Unicode definition, computable from
+     * the `CaseFolding.txt` file. We use the case folding tables for our regex
+     * engine, and it mimics the semantics of a JS `RegExp`, which follows the
+     * correct Unicode definition.
+     */
+
     // Build a map of (folded -> cps) where cps are the code points that fold to folded
     val loopSets = mutable.HashMap.empty[Int, List[Int]]
     for (cp <- 0 to MAX_CODE_POINT) {
