@@ -961,26 +961,6 @@ private[java] object UnicodeData {
       new Complement(this)
 
     def toUnion: Union
-
-    def toExplicit: Explicit
-
-    /** Maps every element of this set through the simple case folding function.
-     *
-     *  The resulting set may still contain elements of this set before folding.
-     *  Formally, the guarantee is the following. Let `S` be this set, and let
-     *  `F` be `{ simpleCaseFolding(x) | x ∈ S }`. Then this methods returns a
-     *  set `R` such that `F ⊆ R ⊆ (F ∪ S)`.
-     *
-     *  This loose guarantee is enough for the purpose of testing inclusion
-     *  modulo case folding, since the additional elements will not be tested.
-     *  It is sometimes easier to construct the larger set. For example, the
-     *  case-folded set of `\p{L}` can be `\p{L}` itself; it does not have to
-     *  excluded individual code points that fold to something else in `\p{L}`.
-     */
-    def mapBySimpleCaseFolding(): CodePointSet = {
-      // Hopefully we never get here in practice, because this is horrible.
-      toExplicit.mapBySimpleCaseFolding()
-    }
   }
 
   private[java] object CodePointSet {
@@ -1080,10 +1060,6 @@ private[java] object UnicodeData {
       override def union(that: CodePointSet): CodePointSet = that
 
       def toUnion: Union = new Union(null, null, null, null)
-
-      def toExplicit: Explicit = emptyExplicit
-
-      override def mapBySimpleCaseFolding(): CodePointSet = this
     }
 
     /** Explicit set of code points.
@@ -1216,83 +1192,6 @@ private[java] object UnicodeData {
 
       def toUnion: Union =
         new Union(this, null, null, null)
-
-      def toExplicit: Explicit = this
-
-      override def mapBySimpleCaseFolding(): CodePointSet = {
-        // scalastyle:off return
-
-        val foldedASCII = new Explicit(
-          this.asciiLo,
-          this.asciiHi | ((this.asciiHi & fromTo('A', 'Z')) << ('a' - 'A')),
-          null
-        )
-
-        val nonASCIIRanges = this.nonASCIIRanges // local copy
-        if (nonASCIIRanges == null)
-          return foldedASCII
-
-        // scalastyle:on return
-
-        val entries = UnicodeData.caseFoldingEntries
-        val altDelta = +1 // like toLowerCase
-        val instructions = UnicodeData.caseFoldingInstructions
-
-        def startCPOfEntry(entryIndex: Int): Int =
-          entries(entryIndex) & CasingCPMask
-
-        def endCPInclusiveOfEntry(entryIndex: Int): Int =
-          if (entryIndex == entries.length - 1) MaxCodePoint
-          else startCPOfEntry(entryIndex + 1) - 1
-
-        val foldedRanges = new java.util.ArrayList[Explicit]()
-
-        def processOneInclusiveRange(start: Int, endInclusive: Int): Unit = {
-          val startEntryIndex = findCasingEntryIndex(start, entries)
-          val endEntryIndex = findCasingEntryIndex(endInclusive, entries)
-
-          def makeAndAddCanonRange(start: Int, endInclusive: Int, commonEntryIndex: Int): Unit = {
-            val commonEntry = entries(commonEntryIndex)
-            val targetStart = applySimpleCasingInstr(start, commonEntry, altDelta, instructions)
-            val targetEnd = applySimpleCasingInstr(endInclusive, commonEntry, altDelta, instructions)
-            foldedRanges.add(inclusiveRange(targetStart, targetEnd))
-          }
-
-          if (startEntryIndex == endEntryIndex) {
-            makeAndAddCanonRange(start, endInclusive, startEntryIndex)
-          } else {
-            // From `start` until the end of its range
-            makeAndAddCanonRange(
-                start, endCPInclusiveOfEntry(startEntryIndex), startEntryIndex)
-
-            // Entire ranges between `start` and `end`
-            for (entryIndex <- (startEntryIndex + 1) until endEntryIndex) {
-              makeAndAddCanonRange(startCPOfEntry(entryIndex),
-                  endCPInclusiveOfEntry(entryIndex), entryIndex)
-            }
-
-            // From the start of the range of `end` until `end`
-            makeAndAddCanonRange(
-                startCPOfEntry(endEntryIndex), endInclusive, endEntryIndex)
-          }
-        }
-
-        val rangesLen = nonASCIIRanges.length
-        val rangesLenEven = rangesLen & ~1
-        var i = 0
-        while (i != rangesLenEven) {
-          processOneInclusiveRange(nonASCIIRanges(i), nonASCIIRanges(i + 1) - 1)
-          i += 2
-        }
-        if (rangesLen != rangesLenEven)
-          processOneInclusiveRange(nonASCIIRanges(rangesLenEven), MaxCodePoint)
-
-        // Now we've got all our folded ranges. Merge them.
-        // TODO? Should we do this along a binary tree to get Θ(n log n) behavior?
-        var result = foldedASCII
-        foldedRanges.forEach(r => result = result.union(r))
-        result
-      }
     }
 
     /** A set of code points based on data (types and props). */
@@ -1324,67 +1223,6 @@ private[java] object UnicodeData {
 
       def toUnion: Union =
         new Union(null, this, null, null)
-
-      def toExplicit: Explicit = {
-        // local copies
-        val types = this.types
-        val props = this.props
-        val dataDirect = UnicodeData.dataDirect
-        val dataRanges = UnicodeData.dataRanges
-
-        val ranges = new Array[Int](FirstRangeStart + RangeCount) // worst case
-        var rangesSize = 0
-
-        for (cp <- 0 until FirstRangeStart) {
-          val containsThisCP = dataHasAnyFlag(dataDirect(cp), types, props)
-          val containsLastCP = (rangesSize & 1) != 0
-          if (containsThisCP != containsLastCP) {
-            ranges(rangesSize) = cp
-            rangesSize += 1
-          }
-        }
-
-        for (i <- 0 until RangeCount) {
-          // FIXME This does not handle ranges with alternating types!
-          val entry = dataRanges(i)
-          val containsThisRange = dataHasAnyFlag(entry & ~CodePointMask, types, props)
-          val containsLastRange = (rangesSize & 1) != 0
-          if (containsThisRange != containsLastRange) {
-            ranges(rangesSize) = (entry & CodePointMask) >>> CodePointShift
-            rangesSize += 1
-          }
-        }
-
-        fromRanges(java.util.Arrays.copyOf(ranges, rangesSize))
-      }
-
-      override def mapBySimpleCaseFolding(): CodePointSet = {
-        if ((props & (OtherUpperCaseProp | OtherLowerCaseProp)) == OtherUpperCaseProp) {
-          /* Matches UpperCase but not LowerCase; will need the full expansion.
-           * Hopefully nobody requests such a thing in a case-insensitive context!
-           */
-          super.mapBySimpleCaseFolding()
-        } else {
-          /* Categories containing code points that fold to a code point in a different category.
-           * All of the relevant code points fold to a code point in the category Ll.
-           */
-          val ProblematicTypes = UpperCaseLetterType | TitleCaseLetterType | NonSpacingMarkType
-          val myProblematicTypes = types & ProblematicTypes
-
-          if (myProblematicTypes == 0 || (types & LowerCaseLetterType) != 0) {
-            // All folded code points already belong to this set
-            this
-          } else if (myProblematicTypes == NonSpacingMarkType) {
-            // Special case; we only have to add one code point to the set
-            this.union(new Explicit(0L, 0L, Array(0x03b9, 0x03b9 + 1)))
-          } else {
-            /* Matches Lu and/or Lt but not Ll; will need the full expansion.
-             * Again, hopefully nobody does this.
-             */
-            super.mapBySimpleCaseFolding()
-          }
-        }
-      }
     }
 
     /** A set of scripts, using a bit set of script IDs. */
@@ -1427,47 +1265,6 @@ private[java] object UnicodeData {
 
       def toUnion: Union =
         new Union(null, null, this, null)
-
-      def toExplicit: Explicit = {
-        val scriptData = UnicodeData.scriptData // local copy
-        val len = scriptData.length
-
-        val scriptMask = (1 << ScriptBits) - 1
-
-        val ranges = new Array[Int](len) // worst case
-        var rangesSize = 0
-
-        var i = 0
-        while (i != len) {
-          val entry = scriptData(i)
-          val containsThisRange = containsScript(entry & scriptMask)
-          val containsLastRange = (rangesSize & 1) != 0
-          if (containsThisRange != containsLastRange) {
-            ranges(rangesSize) = (entry >>> ScriptBits)
-            rangesSize += 1
-          }
-          i += 1
-        }
-
-        fromRanges(java.util.Arrays.copyOf(ranges, rangesSize))
-      }
-
-      override def mapBySimpleCaseFolding(): CodePointSet = {
-        var result: CodePointSet = this
-
-        // Special-cases: two code points that fold to another script (they both fold to Greek)
-        if (!containsScript(ScriptGreek)) {
-          // ASCII µ -> Greek small letter μ
-          if (containsScript(ScriptCommon))
-            result = result.union(CodePointSet.single(0x03bc))
-
-          // Combining Greek Ypogegrammeni -> Greek small letter ι
-          if (containsScript(ScriptInherited))
-            result = result.union(CodePointSet.single(0x03b9))
-        }
-
-        result
-      }
     }
 
     /** The complement of another set. */
@@ -1478,9 +1275,6 @@ private[java] object UnicodeData {
 
       def toUnion: Union =
         new Union(null, null, null, Array(this))
-
-      def toExplicit: Explicit =
-        complemented.toExplicit.complement()
     }
 
     /** An explicit union of other sets. */
@@ -1579,28 +1373,6 @@ private[java] object UnicodeData {
       }
 
       def toUnion: Union = this
-
-      def toExplicit: Explicit = {
-        var result: Explicit =
-          if (explicit != null) explicit
-          else emptyExplicit
-
-        if (data != null)
-          result = result.union(data.toExplicit)
-        if (scripts != null)
-          result = result.union(scripts.toExplicit)
-
-        if (complements != null) {
-          val len = complements.length
-          var i = 0
-          while (i != len) {
-            result = result.union(complements(i).toExplicit)
-            i += 1
-          }
-        }
-
-        result
-      }
     }
 
     private val AllProps: java.util.HashMap[String, CodePointSet] = {
