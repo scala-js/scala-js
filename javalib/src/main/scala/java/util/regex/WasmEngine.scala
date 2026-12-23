@@ -676,6 +676,8 @@ private[regex] object WasmEngine extends Engine {
    *  @see [[https://262.ecma-international.org/15.0/index.html#pattern-matcher]]
    */
   private sealed abstract class Matcher(val kind: Int) {
+    def definitelyNotEmpty: Boolean
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult
   }
 
@@ -710,6 +712,10 @@ private[regex] object WasmEngine extends Engine {
       extends Matcher(KindRepeatMatcher) {
 
     import RepeatMatcher._
+
+    val iterationDefinitelyNotEmpty = m.definitelyNotEmpty
+
+    def definitelyNotEmpty: Boolean = min != 0 && iterationDefinitelyNotEmpty
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult =
       loop(min, max, x, c)
@@ -756,6 +762,8 @@ private[regex] object WasmEngine extends Engine {
   }
 
   private final class CheckMatcher(val checkIndex: Int) extends Matcher(KindCheckMatcher) {
+    def definitelyNotEmpty: Boolean = false
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = null
   }
 
@@ -765,6 +773,8 @@ private[regex] object WasmEngine extends Engine {
    *  possessive quantifiers.
    */
   private final class AtomicMatcher(val m: Matcher) extends Matcher(KindAtomicMatcher) {
+    def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       /* Inspired by the logic for (?=...) lookaheads.
        * The terminal continuation `y => y` prevents backtracking within `m`.
@@ -787,6 +797,8 @@ private[regex] object WasmEngine extends Engine {
 
   /** A forward literal matcher. */
   private object EmptyMatcher extends Matcher(KindEmptyMatcher) {
+    def definitelyNotEmpty: Boolean = false
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = c(x)
   }
 
@@ -799,6 +811,8 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class MatchAlternatives(val m1: Matcher, val m2: Matcher)
       extends Matcher(KindMatchAlternatives) {
+    def definitelyNotEmpty: Boolean = m1.definitelyNotEmpty && m2.definitelyNotEmpty
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       m1(x, c) match {
         case r: MatchState =>
@@ -826,6 +840,8 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class MatchSequence(val m1: Matcher, val m2: Matcher)
       extends Matcher(KindMatchSequence) {
+    def definitelyNotEmpty: Boolean = m1.definitelyNotEmpty || m2.definitelyNotEmpty
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       m1(x,
           { y =>
@@ -860,6 +876,8 @@ private[regex] object WasmEngine extends Engine {
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
   private object CaretAssertion extends Matcher(KindCaretAssertion) {
+    def definitelyNotEmpty: Boolean = false
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       if (x.endIndex == 0)
         c(x)
@@ -873,6 +891,8 @@ private[regex] object WasmEngine extends Engine {
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
   private object DollarAssertion extends Matcher(KindDollarAssertion) {
+    def definitelyNotEmpty: Boolean = false
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       if (x.endIndex == x.input.length())
         c(x)
@@ -887,6 +907,8 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class WordBoundaryAssertion(val negated: Boolean)
       extends Matcher(KindWordBoundaryAssertion) {
+    def definitelyNotEmpty: Boolean = false
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       import WordBoundaryAssertion._
       val a = isWordChar(x.input, x.endIndex - 1)
@@ -918,6 +940,8 @@ private[regex] object WasmEngine extends Engine {
   private final class PositiveLookAroundMatcher(val m: Matcher)
       extends Matcher(KindPositiveLookAroundMatcher) {
 
+    def definitelyNotEmpty: Boolean = false
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       m(x, y => y) match {
         case Failure =>
@@ -935,6 +959,8 @@ private[regex] object WasmEngine extends Engine {
   private final class NegativeLookAroundMatcher(val m: Matcher)
       extends Matcher(KindNegativeLookAroundMatcher) {
 
+    def definitelyNotEmpty: Boolean = false
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       m(x, y => y) match {
         case _: MatchState =>
@@ -950,6 +976,8 @@ private[regex] object WasmEngine extends Engine {
   /** A forward literal matcher. */
   private final class LiteralMatcher(val literal: String)
       extends AnyLiteralMatcher(KindLiteralMatcher) {
+    def definitelyNotEmpty: Boolean = true
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       import x._
 
@@ -964,6 +992,8 @@ private[regex] object WasmEngine extends Engine {
   /** A backward literal matcher. */
   private final class BackwardLiteralMatcher(val literal: String)
       extends AnyLiteralMatcher(KindBackwardLiteralMatcher) {
+    def definitelyNotEmpty: Boolean = true
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       import x._
 
@@ -982,6 +1012,8 @@ private[regex] object WasmEngine extends Engine {
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
   private object ForwardDotMatcher extends Matcher(KindForwardDotMatcher) {
+    def definitelyNotEmpty: Boolean = true
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       import x._
       if (endIndex < input.length())
@@ -996,6 +1028,8 @@ private[regex] object WasmEngine extends Engine {
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
   private object BackwardDotMatcher extends Matcher(KindBackwardDotMatcher) {
+    def definitelyNotEmpty: Boolean = true
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       import x._
       if (endIndex > 0)
@@ -1012,6 +1046,8 @@ private[regex] object WasmEngine extends Engine {
   private final class ForwardCharacterSetMatcher(
       val set: CodePointSet, val invert: Boolean, val unicodeIgnoreCase: Boolean)
       extends Matcher(KindForwardCharacterSetMatcher) {
+
+    def definitelyNotEmpty: Boolean = true
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       val input = x.input
@@ -1038,6 +1074,8 @@ private[regex] object WasmEngine extends Engine {
   private final class BackwardCharacterSetMatcher(
       val set: CodePointSet, val invert: Boolean, val unicodeIgnoreCase: Boolean)
       extends Matcher(KindBackwardCharacterSetMatcher) {
+
+    def definitelyNotEmpty: Boolean = true
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       val input = x.input
@@ -1071,6 +1109,8 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class CapturingGroupMatcher(val number: Int, val m: Matcher, val forward: Boolean)
       extends Matcher(KindCapturingGroupMatcher) {
+    def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       m(x,
           { y =>
@@ -1086,12 +1126,16 @@ private[regex] object WasmEngine extends Engine {
 
   private final class RecordCaptureMatcher(val origIndex: Int, val groupNumber: Int)
       extends Matcher(KindRecordCaptureMatcher) {
+    def definitelyNotEmpty: Boolean = false
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = null
   }
 
   /** An explicit non-capturing group meant to prevent unintended fusion. */
   private final class NonCapturingGroupMatcher(val m: Matcher)
       extends Matcher(KindNonCapturingGroupMatcher) {
+    def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
+
     def apply(x: MatchState, c: MatchContinuation): MatchResult = m(x, c)
   }
 
@@ -1102,6 +1146,8 @@ private[regex] object WasmEngine extends Engine {
   private final class BackReferenceMatcher(val groupNumber: Int,
       val unicodeIgnoreCase: Boolean, val forward: Boolean)
       extends Matcher(KindBackReferenceMatcher) {
+
+    def definitelyNotEmpty: Boolean = false
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = {
       val input = x.input
