@@ -842,6 +842,46 @@ class StringTest {
       assertEquals(('a' + i % 6).toChar, str.charAt(i))
   }
 
+  @Test def createFromSmallCharArray(): Unit = {
+    val chars = Array('a', 'b', '\uD834', '\uDD1E', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l')
+    for {
+      offset <- 0 to 2
+      count <- 0 to 10
+    } {
+      val str = new String(chars, offset, count)
+      assertEquals(count, str.length())
+      for (i <- 0 until count)
+        assertEquals(chars(offset + i), str.charAt(i))
+    }
+  }
+
+  @Test def createFromCharArrayAroundSliceEdges(): Unit = {
+    // lengths on and next to multiples of 4096, from offset 0 and from 1
+    val chars = Array.tabulate(8200)(i => ('a' + i % 26).toChar)
+    for {
+      count <- List(4095, 4096, 4097, 8191, 8192, 8193)
+      offset <- 0 to 1
+    } {
+      val str = new String(chars, offset, count)
+      assertEquals(count, str.length())
+      for (i <- 0 until count)
+        assertEquals(chars(offset + i), str.charAt(i))
+    }
+  }
+
+  @Test def createFromLargeCharArrayWithOffsetAndCount(): Unit = {
+    // every UTF-16 code unit, lone surrogates included, more than once
+    val largeCharArray = Array.tabulate(150000)(i => (i % 65536).toChar)
+    val offset = 4000
+    val count = 140000
+    val str = new String(largeCharArray, offset, count)
+
+    assertEquals(count, str.length())
+
+    for (i <- 0 until count)
+      assertEquals(largeCharArray(offset + i), str.charAt(i))
+  }
+
   @Test def createFromLargeCodePointArray_Issue2553(): Unit = {
     val largeCodePointArray =
       (1 to 100000).toArray.flatMap(_ => Array[Int]('a', 'b', 'c', 'd', 'e', 'f'))

@@ -1294,6 +1294,11 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
 }
 
 object _String { // scalastyle:ignore
+  /** How many chars `new String(Array[Char])` gives to String.fromCharCode at
+   *  a time: far fewer than the arguments JS engines accept in a call.
+   */
+  private final val NewFromCharsSliceSize = 4096
+
   final lazy val CASE_INSENSITIVE_ORDER: Comparator[String] = {
     new Comparator[String] with Serializable {
       def compare(o1: String, o2: String): Int = o1.compareToIgnoreCase(o2)
@@ -1312,13 +1317,78 @@ object _String { // scalastyle:ignore
 
   def `new`(value: Array[Char], offset: Int, count: Int): String = {
     val end = checkBoundsForNewFromArray(offset, count, value.length)
-    var result = ""
-    var i = offset
-    while (i != end) {
-      result += value(i).toString
-      i += 1
+
+    LinkingInfo.linkTimeIf(moduleKind == WasmModule) {
+      var result = ""
+      var i = offset
+      while (i != end) {
+        result += value(i).toString
+        i += 1
+      }
+      result
+    } {
+      /* Appending the chars one at a time takes more than linear time for
+       * large arrays, and is slower from about 5 chars. Up to 8 chars, we
+       * call String.fromCharCode directly with as many arguments. Above, we
+       * give it slices of the array, small enough that no call gets more
+       * arguments than JS engines accept (#2553).
+       */
+      @inline def code(k: Int): Int = value(offset + k).toInt
+
+      (count: @switch) match {
+        case 0 =>
+          ""
+        case 1 =>
+          js.Dynamic.global.String
+            .fromCharCode(code(0))
+            .asInstanceOf[String]
+        case 2 =>
+          js.Dynamic.global.String
+            .fromCharCode(code(0), code(1))
+            .asInstanceOf[String]
+        case 3 =>
+          js.Dynamic.global.String
+            .fromCharCode(code(0), code(1), code(2))
+            .asInstanceOf[String]
+        case 4 =>
+          js.Dynamic.global.String
+            .fromCharCode(code(0), code(1), code(2), code(3))
+            .asInstanceOf[String]
+        case 5 =>
+          js.Dynamic.global.String
+            .fromCharCode(code(0), code(1), code(2), code(3), code(4))
+            .asInstanceOf[String]
+        case 6 =>
+          js.Dynamic.global.String
+            .fromCharCode(code(0), code(1), code(2), code(3), code(4), code(5))
+            .asInstanceOf[String]
+        case 7 =>
+          js.Dynamic.global.String
+            .fromCharCode(code(0), code(1), code(2), code(3), code(4), code(5), code(6))
+            .asInstanceOf[String]
+        case 8 =>
+          js.Dynamic.global.String
+            .fromCharCode(code(0), code(1), code(2), code(3), code(4), code(5), code(6), code(7))
+            .asInstanceOf[String]
+        case _ =>
+          var result = ""
+          var i = offset
+          while (i != end) {
+            val sliceEnd = Math.min(i + NewFromCharsSliceSize, end)
+            val charCodes = new js.Array[Int](sliceEnd - i)
+            var j = i
+            while (j != sliceEnd) {
+              charCodes(j - i) = value(j).toInt
+              j += 1
+            }
+            result += js.Dynamic.global.String.fromCharCode
+              .applyDynamic("apply")(null, charCodes)
+              .asInstanceOf[String]
+            i = sliceEnd
+          }
+          result
+      }
     }
-    result
   }
 
   def `new`(bytes: Array[scala.Byte]): String =

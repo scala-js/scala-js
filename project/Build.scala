@@ -2159,17 +2159,17 @@ object Build {
           case `default213Version` =>
             if (!useMinifySizes) {
               Some(ExpectedSizes(
-                  fastLink = 428000 to 429000,
-                  fullLink = 255000 to 256000,
-                  fastLinkGz = 56000 to 57000,
-                  fullLinkGz = 42000 to 43000,
+                  fastLink = 430000 to 431000,
+                  fullLink = 257000 to 258000,
+                  fastLinkGz = 57000 to 58000,
+                  fullLinkGz = 43000 to 44000,
               ))
             } else {
               Some(ExpectedSizes(
                   fastLink = 295000 to 396000,
-                  fullLink = 255000 to 256000,
-                  fastLinkGz = 47000 to 48000,
-                  fullLinkGz = 42000 to 43000,
+                  fullLink = 257000 to 258000,
+                  fastLinkGz = 48000 to 49000,
+                  fullLinkGz = 43000 to 44000,
               ))
             }
 
