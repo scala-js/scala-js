@@ -186,9 +186,9 @@ private[regex] object WasmEngine extends Engine {
    *  @see [[https://262.ecma-international.org/#pattern-capturerange]]
    */
   private final class Captures(ranges: Array[Int]) {
-    def this(n: Int) = {
-      this(new Array[Int](n * 2))
-      Arrays.fill(ranges, -1)
+    def this(capturesSize: Int, size: Int) = {
+      this(new Array[Int](size))
+      Arrays.fill(ranges, 0, capturesSize, -1)
     }
 
     def toIndicesArray: IndicesArray = ranges.clone()
@@ -205,6 +205,16 @@ private[regex] object WasmEngine extends Engine {
       new Captures(newRanges)
     }
 
+    @inline
+    def getState(index: Int): Int =
+      ranges(index)
+
+    def setState(index: Int, value: Int): Captures = {
+      val newRanges = ranges.clone()
+      newRanges(index) = value
+      new Captures(newRanges)
+    }
+
     /** Returns a copy of this `Captures` list where a range of ranges was erased.
      *
      *  This method erases the ranges at indices `parenIndex + 1` to
@@ -218,6 +228,10 @@ private[regex] object WasmEngine extends Engine {
       }
       new Captures(newRanges)
     }
+
+    def truncate(length: Int): Captures =
+      if (ranges.length == length) this
+      else new Captures(java.util.Arrays.copyOf(ranges, length))
   }
 
   /** Corresponds to a `js.RegExp`. */
@@ -225,6 +239,9 @@ private[regex] object WasmEngine extends Engine {
       global: Boolean, sticky: Boolean) {
 
     val capturingGroupsCount = groupNodeMap.length - 1
+
+    private val capturesLength = 2 * (1 + capturingGroupsCount)
+    private val totalStateLength = assignStateIndices(root, capturesLength)
 
     var lastIndex: Int = 0
 
@@ -249,9 +266,9 @@ private[regex] object WasmEngine extends Engine {
             lastIndex = 0
           null
         } else {
-          // val initState = new MatchState(input, lastIndex, new Captures(capturingGroupsCount + 1))
+          // val initState = new MatchState(input, lastIndex, new Captures(capturesLength))
           // val r = root(initState, y => y)
-          val r = coreAlgorithm(root, input, lastIndex, new Captures(capturingGroupsCount + 1))
+          val r = coreAlgorithm(root, input, lastIndex, new Captures(capturesLength, totalStateLength))
 
           r match {
             case Failure =>
@@ -284,7 +301,7 @@ private[regex] object WasmEngine extends Engine {
           this.lastIndex = e
 
         val groups = new Array[String](groupNodeMap.length)
-        val captures = r.captures.set(0, lastIndex, e)
+        val captures = r.captures.truncate(capturesLength).set(0, lastIndex, e)
         new WasmExecResult(input, captures.toIndicesArray)
       }
     }
@@ -437,37 +454,42 @@ private[regex] object WasmEngine extends Engine {
           // https://262.ecma-international.org/15.0/index.html#sec-runtime-semantics-repeatmatcher-abstract-operation
           import RepeatMatcher.MaxInfinity
 
-          val max = matcher.max
-          val checkIndex = matcher.checkIndex
+          val progressStateIndex = matcher.progressStateIndex
+          val counterStateIndex = matcher.counterStateIndex
 
-          if (index == checkIndex) {
+          val counter = if (counterStateIndex < 0) 0 else captures.getState(counterStateIndex)
+
+          System.out.println(s"index $index, counter $counter, ${matcher.min}-${matcher.max}")
+          System.out.println(s"counterStateIndex = $counterStateIndex")
+          System.out.println(s"progressStateIndex = $progressStateIndex")
+
+          /* if (index == checkIndex) {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.continuations)
-          } else if (max == 0) {
+          } else */
+          if (counter == matcher.max) {
             // Like EmptyMatcher
             loop(index, captures, kTail)
           } else {
             val m = matcher.m
-            val min = matcher.min
-            val greedy = matcher.greedy
             val parenCount = matcher.parenCount
 
-            val nextMax = if (max == MaxInfinity) MaxInfinity else max - 1
-
-            val newCaptures =
+            var newCaptures =
               if (parenCount == 0) captures // fast path; avoids allocating a new Captures
               else captures.erase(matcher.parenIndex, parenCount)
+            if (counterStateIndex >= 0)
+              newCaptures = newCaptures.setState(counterStateIndex, counter + 1)
+            if (progressStateIndex >= 0)
+              newCaptures = newCaptures.setState(progressStateIndex, index)
 
-            if (min != 0) {
-              // Like a MatchSequence
-              val nextMatcher = new RepeatMatcher(m, min - 1, nextMax, greedy,
-                  matcher.parenIndex, parenCount, checkIndex)
-              loop(index, newCaptures, cons(m, cons(nextMatcher, kTail)))
+            if (counter < matcher.min) {
+              loop(index, newCaptures, cons(m, conts))
             } else {
-              val nextMatcher = new RepeatMatcher(m, 0, nextMax, greedy,
-                  matcher.parenIndex, parenCount, index)
-              val nextTail = cons(m, cons(nextMatcher, kTail))
-              if (greedy) {
+              val nextTail =
+                if (progressStateIndex < 0) cons(m, conts)
+                else cons(m, cons(matcher.checkMatcher, conts))
+
+              if (matcher.greedy) {
                 push(index, captures, kTail)
                 loop(index, newCaptures, nextTail)
               } else {
@@ -479,7 +501,7 @@ private[regex] object WasmEngine extends Engine {
 
         case KindCheckMatcher =>
           val matcher = matcher0.asInstanceOf[CheckMatcher]
-          if (index != matcher.checkIndex) {
+          if (index != captures.getState(matcher.stateIndex)) {
             loop(index, captures, kTail)
           } else {
             val config = K.removeLastInternal()
@@ -699,6 +721,42 @@ private[regex] object WasmEngine extends Engine {
     def apply(x: MatchState, c: MatchContinuation): MatchResult
   }
 
+  private def assignStateIndices(matcher: Matcher, lastIndex: Int): Int = matcher match {
+    case matcher: RepeatMatcher =>
+      var last = lastIndex
+      if (matcher.min != 0 || matcher.max != RepeatMatcher.MaxInfinity) {
+        matcher.counterStateIndex = last
+        last += 1
+      }
+      if (!matcher.iterationDefinitelyNotEmpty) {
+        matcher.progressStateIndex = last
+        last += 1
+      }
+      assignStateIndices(matcher.m, last)
+
+    case matcher: AtomicMatcher =>
+      assignStateIndices(matcher.m, lastIndex)
+    case matcher: MatchAlternatives =>
+      assignStateIndices(matcher.m2, assignStateIndices(matcher.m1, lastIndex))
+    case matcher: MatchSequence =>
+      assignStateIndices(matcher.m2, assignStateIndices(matcher.m1, lastIndex))
+    case matcher: PositiveLookAroundMatcher =>
+      assignStateIndices(matcher.m, lastIndex)
+    case matcher: NegativeLookAroundMatcher =>
+      assignStateIndices(matcher.m, lastIndex)
+    case matcher: CapturingGroupMatcher =>
+      assignStateIndices(matcher.m, lastIndex)
+    case matcher: NonCapturingGroupMatcher =>
+      assignStateIndices(matcher.m, lastIndex)
+
+    case _:CheckMatcher | EmptyMatcher | CaretAssertion | DollarAssertion |
+        _:WordBoundaryAssertion | _:AnyLiteralMatcher | ForwardDotMatcher |
+        BackwardDotMatcher | _:ForwardCharacterSetMatcher |
+        _:BackwardCharacterSetMatcher | _:RecordCaptureMatcher |
+        _:BackReferenceMatcher =>
+      lastIndex
+  }
+
   private final val KindLiteralMatcher = 0
   private final val KindBackwardLiteralMatcher = 1
   private final val KindMatchAlternatives = 2
@@ -732,6 +790,13 @@ private[regex] object WasmEngine extends Engine {
     import RepeatMatcher._
 
     val iterationDefinitelyNotEmpty = m.definitelyNotEmpty
+
+    var counterStateIndex: Int = -1
+    var progressStateIndex: Int = -1
+
+    lazy val checkMatcher: CheckMatcher =
+      if (iterationDefinitelyNotEmpty) null
+      else new CheckMatcher(progressStateIndex)
 
     def definitelyNotEmpty: Boolean = min != 0 && iterationDefinitelyNotEmpty
 
@@ -779,7 +844,10 @@ private[regex] object WasmEngine extends Engine {
     final val MaxInfinity = -1
   }
 
-  private final class CheckMatcher(val checkIndex: Int) extends Matcher(KindCheckMatcher) {
+  private final class CheckMatcher(val stateIndex: Int) extends Matcher(KindCheckMatcher) {
+    if (stateIndex < 0)
+      throw new AssertionError("Trying to create a CheckMatcher with stateIndex negative")
+
     def definitelyNotEmpty: Boolean = false
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = null

@@ -145,10 +145,10 @@ private[java] abstract class Engine {
 
 private[java] object Engine {
   val engine: Engine = {
-    LinkingInfo.linkTimeIf[Engine](moduleKind == ModuleKind.WasmModule) {
+    //LinkingInfo.linkTimeIf[Engine](moduleKind == ModuleKind.WasmModule) {
       WasmEngine
-    } {
-      JSEngine
-    }
+    //} {
+    //  JSEngine
+    //}
   }
 }
