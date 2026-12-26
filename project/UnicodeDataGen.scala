@@ -1,6 +1,8 @@
 package build
 
 import java.lang.Character._
+import java.util.Locale
+import java.util.regex.Pattern
 
 import scala.collection.mutable
 
@@ -102,6 +104,21 @@ object UnicodeDataGen {
   private def formatCPuEscape(cp: Int): String =
     if (isBmpCodePoint(cp)) f"\\u$cp%04x"
     else formatCPuEscape(highSurrogate(cp)) + formatCPuEscape(lowSurrogate(cp))
+
+  private def fetchLatestUnicodeDataFile(subURL: String): List[String] = {
+    val url = new java.net.URI(s"https://unicode.org/Public/UCD/latest/$subURL").toURL()
+    val source = scala.io.Source.fromURL(url, "UTF-8")
+    try {
+      source
+        .getLines()
+        .filterNot { line =>
+          line.isEmpty || line.startsWith("#")
+        }
+        .toList
+    } finally {
+      source.close()
+    }
+  }
 
   // --- jl.UnicodeData ---
 
@@ -216,6 +233,8 @@ object UnicodeDataGen {
     (firstCP << codePointShift) | truncatedData | altTypes
   }
 
+  private case class Script(jdkScript: UnicodeScript, name: String, aliases: List[String])
+
   private def generateUnicodeData(): Unit = {
     // Compute the range data
 
@@ -224,8 +243,9 @@ object UnicodeDataGen {
 
     printStatistics(dataRanges, sortedPropCounts)
 
-    val lowerCaseRanges = computeCasingRanges(isUpperCase = false)
-    val upperCaseRanges = computeCasingRanges(isUpperCase = true)
+    val lowerCaseRanges = computeCasingRanges(CasingOp.ToLowerCase)
+    val upperCaseRanges = computeCasingRanges(CasingOp.ToUpperCase)
+    val caseFoldingLoopRanges = computeCaseFoldingLoopRanges()
 
     val casingCPBits = {
       val largestCasingCP = Math.max(lowerCaseRanges.last.firstCP, upperCaseRanges.last.firstCP)
@@ -242,10 +262,21 @@ object UnicodeDataGen {
 
     // Prepare the contents for the flags
 
+    val scriptCount = UnicodeScript.values().length
+    val scriptBits = 32 - Integer.numberOfLeadingZeros(scriptCount - 1)
+
+    assert(scriptCount <= 3 * 64,
+        s"There are $scriptCount scripts; you need to add one word to CodePointSets.Scripts")
+
     val constants = List(
       constantDef("CodePointShift", codePointShift),
       constantDef("FirstRangeStart", FirstRangeStart),
       constantDef("RangeCount", dataRanges.size),
+      constantDef("ScriptCount", scriptCount),
+      constantDef("ScriptBits", scriptBits),
+      constantDef("ScriptCommon", UnicodeScript.COMMON.ordinal()),
+      constantDef("ScriptInherited", UnicodeScript.INHERITED.ordinal()),
+      constantDef("ScriptGreek", UnicodeScript.GREEK.ordinal()),
       constantDef("CasingCPBits", casingCPBits),
     )
 
@@ -258,29 +289,70 @@ object UnicodeDataGen {
     val intDataDirect = computeDataDirect().map(dataToInt(_, propFlags))
     val intDataRanges = dataRanges.map(entryToInt(_, propFlags, codePointShift, codePointMask))
 
+    // Script data
+
+    val scriptData = computeScriptData(scriptBits)
+    val scriptNamesContent = List("\"" + computeScriptNames() + "\"")
+
+    val nonLatin1FoldsToASCII = {
+      val b = Array.newBuilder[String]
+      for (cp <- 0x80 to MAX_CODE_POINT) {
+        val folded = toLowerCase(toUpperCase(cp))
+        if (folded < 0x80) {
+          assert(cp >= 0x100,
+              s"The non-ASCII latin1 code point ${cp.toHexString} folds to ASCII ${folded.toHexString}")
+          assert(!isSupplementaryCodePoint(cp),
+              s"The supplementary code point ${cp.toHexString} folds to ASCII ${folded.toHexString}")
+          assert(!"true".contains(folded),
+              s"The non-ASCII code point ${cp.toHexString} folds to a character of 'true': ${folded.toChar}")
+          b += s"case ${formatCP(cp)} => ${formatCP(folded)}"
+        }
+      }
+      b.result()
+    }
+
     // Ad hoc data
+
+    def regexProp(pattern: String): Int => Boolean = {
+      val r = Pattern.compile(pattern, Pattern.UNICODE_CHARACTER_CLASS)
+      cp => Character.isValidCodePoint(cp) && r.matcher(Character.toString(cp)).matches()
+    }
 
     val ideographicRanges = computeAdHocRanges(isIdeographic(_))
     val mirroredRanges = computeAdHocRanges(isMirrored(_))
+    val whiteSpaceRanges = computeAdHocRanges(regexProp("\\p{IsWhite_Space}"))
+    val hexDigitRanges = computeAdHocRanges(regexProp("\\p{IsHex_Digit}"))
+    val joinControlRanges = computeAdHocRanges(regexProp("\\p{IsJoin_Control}"))
+    val noncharacterRanges = computeAdHocRanges(regexProp("\\p{IsNoncharacter_Code_Point}"))
 
     // Casing data
 
     val lowerCasingTables = computeCasingTables(lowerCaseRanges, casingCPBits)
     val upperCasingTables = computeCasingTables(upperCaseRanges, casingCPBits)
+    val caseFoldingLoopTables = computeCasingTables(caseFoldingLoopRanges, casingCPBits)
 
     // Apply the patches
 
     patchFile("javalib/src/main/scala/java/lang/UnicodeData.scala")(
       "constants" -> Patch.Lines(constants),
       "prop-definitions" -> Patch.Lines(propDefinitions),
+      "non-latin1-folds-to-ascii" -> Patch.Lines(nonLatin1FoldsToASCII),
       "unicode-data-direct" -> Patch.ArrayElements.hexInts(intDataDirect),
       "unicode-data-ranges" -> Patch.ArrayElements.hexInts(intDataRanges),
+      "script-data" -> Patch.ArrayElements.hexInts(scriptData),
+      "script-names" -> Patch.Lines(scriptNamesContent),
       "ideographic-ranges" -> Patch.ArrayElements(ideographicRanges.map(formatCP(_))),
       "mirrored-ranges" -> Patch.ArrayElements(mirroredRanges.map(formatCP(_))),
+      "white-space-ranges" -> Patch.ArrayElements(whiteSpaceRanges.map(formatCP(_))),
+      "hex-digit-ranges" -> Patch.ArrayElements(hexDigitRanges.map(formatCP(_))),
+      "join-control-ranges" -> Patch.ArrayElements(joinControlRanges.map(formatCP(_))),
+      "noncharacter-ranges" -> Patch.ArrayElements(noncharacterRanges.map(formatCP(_))),
       "lowercase-entries" -> Patch.ArrayElements.hexInts(lowerCasingTables.entries),
       "lowercase-instructions" -> Patch.ArrayElements.hexInts(lowerCasingTables.instructions),
       "uppercase-entries" -> Patch.ArrayElements.hexInts(upperCasingTables.entries),
       "uppercase-instructions" -> Patch.ArrayElements.hexInts(upperCasingTables.instructions),
+      "casefolding-loop-entries" -> Patch.ArrayElements.hexInts(caseFoldingLoopTables.entries),
+      "casefolding-loop-instructions" -> Patch.ArrayElements.hexInts(caseFoldingLoopTables.instructions),
       "case-ignorable-extra" -> Patch.ArrayElements(caseIgnorableExtra.map(formatCP(_))),
     )
   }
@@ -383,6 +455,55 @@ object UnicodeDataGen {
     (allocs.result(), codePointShift)
   }
 
+  /** Computes the data for `UnicodeScript.of(codePoint)`. */
+  private def computeScriptData(scriptBits: Int): Array[Int] = {
+    val b = Array.newBuilder[Int]
+
+    var prevScriptID = -1
+
+    // We only go *to* MAX_CODE_POINT here, because the APIs refuse invalid code points
+    for (cp <- 0 to MAX_CODE_POINT) {
+      val scriptID = UnicodeScript.of(cp).ordinal()
+      if (scriptID != prevScriptID) {
+        b += ((cp << scriptBits) | scriptID)
+        prevScriptID = scriptID
+      }
+    }
+
+    b.result()
+  }
+
+  /** Computes a string encoding the names of all scripts. */
+  private def computeScriptNames(): String = {
+    // Get the list of property value aliases for known UnicodeScripts
+    val scriptAliases: Map[UnicodeScript, List[(UnicodeScript, String)]] = {
+      // We can use the "latest" source, because we filter the ones that actually resolve
+      fetchLatestUnicodeDataFile("ucd/PropertyValueAliases.txt")
+        .map(_.split(';').map(_.trim()))
+        .filter(_(0) == "sc") // script aliases
+        .flatMap { line =>
+          val alias = line(1).toLowerCase(Locale.ROOT)
+          try {
+            val script = UnicodeScript.forName(alias)
+            List(script -> alias)
+          } catch {
+            case _: IllegalArgumentException =>
+              Nil
+          }
+        }
+        .groupBy(_._1)
+        .toMap
+    }
+
+    val eachScript = for (jdkScript <- UnicodeScript.values()) yield {
+      val name = jdkScript.name().toLowerCase(Locale.ROOT)
+      val aliases = scriptAliases.getOrElse(jdkScript, Nil).map(_._2).filter(_ != name)
+      (name :: aliases).mkString(",")
+    }
+
+    eachScript.mkString("", ";", ";")
+  }
+
   /** Compute the ranges of an ad hoc boolean property.
    *
    *  An ad hoc property is one that has little to no correlation with types or
@@ -407,6 +528,14 @@ object UnicodeDataGen {
     b.result()
   }
 
+  /** Casing operation, one of toLowerCase or toUpperCase. */
+  sealed abstract class CasingOp(val alternatingDelta: Int, val simpleOnly: Boolean)
+
+  object CasingOp {
+    case object ToLowerCase extends CasingOp(+1, false)
+    case object ToUpperCase extends CasingOp(-1, false)
+  }
+
   /** Casing "instruction", as described in `UnicodeData.scala` under "Casing algorithms".
    *
    *  Inline deltas and large deltas are represented by the same case class in
@@ -415,7 +544,8 @@ object UnicodeDataGen {
    *
    *  `AlternatingDelta` explicitly carries the same-parity delta. It is only
    *  valid to create one with the parity that will be implicit for the target
-   *  casing operation (+1 for lowercasing, -1 for uppercasing).
+   *  casing operation (+1 for lowercasing, -1 for uppercasing, and 0 for
+   *  case folding loops).
    */
   private sealed abstract class CasingInstr
 
@@ -444,11 +574,11 @@ object UnicodeDataGen {
     }
   }
 
-  private def computeCasingInstr(cp: Int, isUpperCase: Boolean): CasingInstr.NonAlternating = {
-    if (!isUpperCase && cp == 0x03a3) {
+  private def computeCasingInstr(cp: Int, casingOp: CasingOp): CasingInstr.NonAlternating = {
+    if (casingOp == CasingOp.ToLowerCase && cp == 0x03a3) {
       // Σ has a dedicated lowercasing algorithm
       CasingInstr.UpperSigmaLowerCasing
-    } else if (isUpperCase && (cp >= 0x1f80 && cp <= 0x1faf)) {
+    } else if (casingOp == CasingOp.ToUpperCase && (cp >= 0x1f80 && cp <= 0x1faf)) {
       /* A large range of Greek letters with a two-char uppercase where the
        * first one is a unique delta. They get a dedicated instruction.
        */
@@ -457,14 +587,19 @@ object UnicodeDataGen {
       CasingInstr.SimpleDelta(0)
     } else {
       val cpStr = Character.toString(cp)
-      val simpleMapping =
-        if (isUpperCase) Character.toUpperCase(cp)
-        else Character.toLowerCase(cp)
-      val fullMapping =
-        if (isUpperCase) cpStr.toUpperCase()
-        else cpStr.toLowerCase()
 
-      if (fullMapping == Character.toString(simpleMapping)) {
+      val simpleMapping = casingOp match {
+        case CasingOp.ToLowerCase => Character.toLowerCase(cp)
+        case CasingOp.ToUpperCase => Character.toUpperCase(cp)
+      }
+      val simpleMappingStr = Character.toString(simpleMapping)
+
+      val fullMapping = casingOp match {
+        case CasingOp.ToLowerCase => cpStr.toLowerCase()
+        case CasingOp.ToUpperCase => cpStr.toUpperCase()
+      }
+
+      if (fullMapping == simpleMappingStr) {
         CasingInstr.SimpleDelta(simpleMapping - cp)
       } else {
         assert(simpleMapping <= Char.MaxValue, s"$cp; $simpleMapping")
@@ -484,15 +619,15 @@ object UnicodeDataGen {
     }
   }
 
-  private def computeCasingRanges(isUpperCase: Boolean): Array[CasingEntry] = {
+  private def computeCasingRanges(casingOp: CasingOp): Array[CasingEntry] = {
     val b = Array.newBuilder[CasingEntry]
 
-    val alternatingDelta = if (isUpperCase) -1 else 1
+    val alternatingDelta = casingOp.alternatingDelta
 
-    var nextEntry = CasingEntry(FirstRangeStart, computeCasingInstr(FirstRangeStart, isUpperCase))
+    var nextEntry = CasingEntry(FirstRangeStart, computeCasingInstr(FirstRangeStart, casingOp))
 
     for (cp <- (FirstRangeStart + 1) to FirstInvalidCP) {
-      val instr = computeCasingInstr(cp, isUpperCase)
+      val instr = computeCasingInstr(cp, casingOp)
 
       if (!nextEntry.matches(cp, instr)) {
         val makeAlternating = {
@@ -500,7 +635,7 @@ object UnicodeDataGen {
           nextEntry.firstCP + 1 == cp &&
           nextEntry.instr == SimpleDelta(alternatingDelta) &&
           instr == SimpleDelta(0) &&
-          computeCasingInstr(cp + 1, isUpperCase) == SimpleDelta(alternatingDelta)
+          computeCasingInstr(cp + 1, casingOp) == SimpleDelta(alternatingDelta)
         }
         if (makeAlternating) {
           nextEntry = nextEntry.copy(instr = CasingInstr.AlternatingDelta(alternatingDelta))
@@ -513,6 +648,68 @@ object UnicodeDataGen {
     }
 
     b += nextEntry
+    b.result()
+  }
+
+  private def computeCaseFoldingLoopRanges(): Array[CasingEntry] = {
+    /* The JDK has a non-standard definition of case folding. It defines it as
+     * `toLowerCase(toLowerCase(codePoint))`. There is no full folding version.
+     *
+     * This is different from Unicode case folding for 178 code points as
+     * Unicode v17. However, the impact on actual case-insensitive comparison
+     * is limited to few code points:
+     *
+     * - the 4 'i's (uppercase/lowercase and with/without dot)
+     * - 0x1fd3 v 0x0390
+     * - 0x1fe3 v 0x03b0
+     * - 0xfb05 v 0xfb06
+     *
+     * Currently, we use the JDK semantics, because they are easy to implement
+     * in a manner that is consistent with the exact Unicode version used by
+     * the reference JDK.
+     *
+     * However, arguably we should use the Unicode definition, computable from
+     * the `CaseFolding.txt` file. We use the case folding tables for our regex
+     * engine, and it mimics the semantics of a JS `RegExp`, which follows the
+     * correct Unicode definition.
+     */
+
+    // Build a map of (folded -> cps) where cps are the code points that fold to folded
+    val loopSets = mutable.HashMap.empty[Int, List[Int]]
+    for (cp <- 0 to MAX_CODE_POINT) {
+      val folded = Character.toLowerCase(Character.toUpperCase(cp))
+      if (folded != cp)
+        loopSets(folded) = cp :: loopSets.getOrElse(folded, Nil)
+    }
+
+    // Build the map of (cp -> nextCPInFoldLoop), which is the function we ultimately implement
+    val nextCPInFoldLoop = mutable.HashMap.empty[Int, Int]
+    for ((folded, cps) <- loopSets) {
+      val loop = (folded :: cps).sorted
+      for ((cp, next) <- (loop.last :: loop.init).zip(loop))
+        nextCPInFoldLoop(cp) = next
+    }
+
+    def computeCPInstr(cp: Int): CasingInstr = {
+      val next = nextCPInFoldLoop.getOrElse(cp, cp)
+      val delta = next - cp
+      if (Math.abs(delta) == 1 && nextCPInFoldLoop.get(next).contains(cp))
+        CasingInstr.AlternatingDelta(0)
+      else
+        CasingInstr.SimpleDelta(delta)
+    }
+
+    // Build the ranges
+    val b = Array.newBuilder[CasingEntry]
+    var lastInstr = computeCPInstr(0)
+    b += CasingEntry(0, lastInstr)
+    for (cp <- 1 to MAX_CODE_POINT) {
+      val instr = computeCPInstr(cp)
+      if (instr != lastInstr) {
+        b += CasingEntry(cp, instr)
+        lastInstr = instr
+      }
+    }
     b.result()
   }
 
@@ -649,12 +846,15 @@ object UnicodeDataGen {
     val unicodeBlocks = computeUnicodeBlocks()
     val unicodeBlockConstants = List(constantDef("BlockCount", unicodeBlocks.size))
 
+    val unicodeScripts = computeUnicodeScriptDefinitions()
+
     val nonASCIIZeroDigitCodePoints = computeZeroDigitCodePoints(FirstNonASCII)
     val combiningClasses = computeCombiningClasses()
 
     patchFile("javalib/src/main/scala/java/lang/Character.scala")(
       "unicode-block-constants" -> Patch.Lines(unicodeBlockConstants),
       "unicode-blocks" -> Patch.Lines(unicodeBlocks),
+      "unicode-scripts" -> Patch.Lines(unicodeScripts),
       "non-ascii-zero-digits" -> Patch.ArrayElements(nonASCIIZeroDigitCodePoints.map(formatCP(_))),
       "combining-classes" -> Patch.ArrayElements.ints(combiningClasses),
     )
@@ -671,26 +871,16 @@ object UnicodeDataGen {
     // Get the "proper name" for JVM block name
     val blockNameMap: Map[String, String] = {
       // We can use the "latest" source, because we only use it to generate mappings
-      val blocksSourceURL = new java.net.URI("https://unicode.org/Public/UCD/latest/ucd/Blocks.txt").toURL()
-      val source = scala.io.Source.fromURL(blocksSourceURL, "UTF-8")
-      try {
-        source
-          .getLines()
-          .filterNot {
-            _.startsWith("#")
+      fetchLatestUnicodeDataFile("ucd/Blocks.txt")
+        .flatMap { line =>
+          line.split(';') match {
+            case Array(_, name) =>
+              val trimmed = name.trim
+              val jvmName = trimmed.replaceAll(raw"[\s\-]", "_").toUpperCase
+              Some(jvmName -> trimmed)
+            case _ => None
           }
-          .flatMap { line =>
-            line.split(';') match {
-              case Array(_, name) =>
-                val trimmed = name.trim
-                val jvmName = trimmed.replaceAll(raw"[\s\-]", "_").toUpperCase
-                Some(jvmName -> trimmed)
-              case _ => None
-            }
-          }.toMap
-      } finally {
-        source.close()
-      }
+        }.toMap
     }
 
     val blocksAndCharacters = (0 to MAX_CODE_POINT)
@@ -721,6 +911,24 @@ object UnicodeDataGen {
           s"""val $jvmBlockName = addUnicodeBlock("$properBlockName", $minCodePoint, $maxCodePoint)"""
       }
     }
+  }
+
+  private def computeUnicodeScriptDefinitions(): Array[String] = {
+    val scripts = UnicodeScript.values()
+    val b = Array.newBuilder[String]
+
+    b += "private val _values: Array[UnicodeScript] = Array("
+    for (script <- scripts.init)
+      b += s"""  new UnicodeScript("${script.name()}", ${script.ordinal()}),"""
+    b += s"""  new UnicodeScript("${scripts.last.name()}", ${scripts.last.ordinal()})"""
+    b += ")"
+
+    b += ""
+
+    for (script <- scripts)
+      b += s"""def ${script.name()}: UnicodeScript = _values(${script.ordinal()})"""
+
+    b.result()
   }
 
   private def computeZeroDigitCodePoints(start: Int): Array[Int] = {
@@ -877,6 +1085,9 @@ object UnicodeDataGen {
       s"""assertEquals(s"$name($$cpStr)", hasFlag(0x${flag.toHexString}), $name(cp))"""
     }
 
+    // Entries for UnicodeScript.of
+    val scriptOfTestEntries = computeScriptOfTestEntries()
+
     // Entries for casing operations
     val upperCaseTestEntries = computeCasingTestTable(isUpperCase = true)
     val lowerCaseTestEntries = computeCasingTestTable(isUpperCase = false)
@@ -887,9 +1098,32 @@ object UnicodeDataGen {
       "test-entries-lastcp" -> Patch.ArrayElements(testEntriesLastCPs.result().map(formatCP(_))),
       "test-entries-data" -> Patch.ArrayElements.hexInts(testEntriesDatas.result()),
       "test-properties" -> Patch.Lines(testProperties),
+      "script-of-test-entries" -> Patch.Lines(scriptOfTestEntries),
       "uppercase-test-entries" -> Patch.Lines(upperCaseTestEntries),
       "lowercase-test-entries" -> Patch.Lines(lowerCaseTestEntries),
     )
+  }
+
+  private def computeScriptOfTestEntries(): Array[String] = {
+    val b = Array.newBuilder[String]
+
+    var nextStartCP = 0
+    var nextScript: UnicodeScript = UnicodeScript.of(0)
+
+    for (cp <- 1 to FirstInvalidCP) {
+      val script = if (cp == FirstInvalidCP) null else UnicodeScript.of(cp)
+      if (script != nextScript) {
+        val startCPStr = formatCP(nextStartCP)
+        val endCPStr = formatCP(cp - 1)
+        b += s"""scriptOfEntry($startCPStr, $endCPStr, "${nextScript.name()}"),"""
+        nextStartCP = cp
+        nextScript = script
+      }
+    }
+
+    val r = b.result()
+    r(r.length - 1) = r(r.length - 1).stripSuffix(",")
+    r
   }
 
   private sealed abstract class TestCasingInstr

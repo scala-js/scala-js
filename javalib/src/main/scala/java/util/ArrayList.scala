@@ -158,6 +158,19 @@ class ArrayList[E] private (innerInit: AnyRef, private var _size: Int)
     }
   }
 
+  // TODO Turn this into the public method removeLast() of JDK 21 (need to check empty case)
+  private[util] def removeLastInternal(): E = {
+    linkTimeIf[E](isWebAssembly) {
+      val newSize = size() - 1
+      val removed = innerWasm(newSize).asInstanceOf[E]
+      innerWasm(newSize) = null // free reference for GC
+      _size = newSize
+      removed
+    } {
+      innerJS.pop()
+    }
+  }
+
   override def clear(): Unit = {
     linkTimeIf(isWebAssembly) {
       Arrays.fill(innerWasm, null) // free references for GC

@@ -78,7 +78,7 @@ object SourceFilePatches {
   }
 
   private def formatLines(lines: Seq[String], indent: String): List[String] =
-    lines.toList.map(indent + _)
+    lines.toList.map(line => if (line.isEmpty()) line else indent + line)
 
   private def formatArrayElements(elements: Seq[Any], indent: String): List[String] = {
     val lastIndex = elements.size - 1

@@ -12,14 +12,13 @@
 
 package java.net
 
-import scala.scalajs.js.RegExp
-import scala.scalajs.js
-
 import scala.annotation.tailrec
 
 import java.lang.Utils._
 import java.nio._
 import java.nio.charset.{CodingErrorAction, StandardCharsets}
+import java.util.ScalaOps._
+import java.util.regex.Engine.engine
 
 final class URI(origStr: String) extends Serializable with Comparable[URI] {
 
@@ -32,14 +31,14 @@ final class URI(origStr: String) extends Serializable with Comparable[URI] {
    *  This is a local val for the primary constructor. It is a val,
    *  since we'll set it to null after initializing all fields.
    */
-  private[this] var _fld: RegExp.ExecResult = URI.uriRe.exec(origStr)
+  private[this] var _fld: engine.ExecResult = engine.exec(URI.uriRe, origStr)
   if (_fld == null)
     throw new URISyntaxException(origStr, "Malformed URI")
 
-  private val _isAbsolute = undefOrIsDefined(_fld(AbsScheme))
-  private val _isOpaque = undefOrIsDefined(_fld(AbsOpaquePart))
+  private val _isAbsolute = engine.hasGroupMatch(_fld, AbsScheme)
+  private val _isOpaque = engine.hasGroupMatch(_fld, AbsOpaquePart)
 
-  @inline private def fld(idx: Int): String = undefOrGetOrNull(_fld(idx))
+  @inline private def fld(idx: Int): String = engine.getGroup(_fld, idx)
 
   @inline private def fld(absIdx: Int, relIdx: Int): String =
     if (_isAbsolute) fld(absIdx) else fld(relIdx)
@@ -217,11 +216,22 @@ final class URI(origStr: String) extends Serializable with Comparable[URI] {
 
   def normalize(): URI = if (_isOpaque || _path == null) this
   else {
-    import js.JSStringOps._
-
     val origPath = _path
 
-    val segments = origPath.jsSplit("/")
+    // Split origPath into '/'-delimited segments
+    var origPathSegmentCount = 1
+    for (i <- 0 until origPath.length()) {
+      if (origPath.charAt(i) == '/')
+        origPathSegmentCount += 1
+    }
+    val segments = new Array[String](origPathSegmentCount)
+    var nextSegmentStart = 0
+    for (i <- 0 until origPathSegmentCount - 1) {
+      val nextSlash = origPath.indexOf('/', nextSegmentStart)
+      segments(i) = origPath.substring(nextSegmentStart, nextSlash)
+      nextSegmentStart = nextSlash + 1
+    }
+    segments(origPathSegmentCount - 1) = origPath.substring(nextSegmentStart)
 
     // Step 1: Remove all "." segments
     // Step 2: Remove ".." segments preceded by non ".." segment until no
@@ -279,17 +289,19 @@ final class URI(origStr: String) extends Serializable with Comparable[URI] {
       }
     }
 
-    // Truncate `segments` at `outIdx`
-    segments.length = outIdx
-
     // Step 3: If path is relative and first segment contains ":", prepend "."
     // segment (according to JavaDoc). If the path is absolute, the first
     // segment is "" so the `contains(':')` returns false.
-    if (outIdx != 0 && segments(0).contains(":"))
-      segments.unshift(".")
+    var newPath =
+      if (outIdx != 0 && segments(0).contains(":")) "./"
+      else ""
 
     // Now add all the segments from step 1, 2 and 3
-    val newPath = segments.join("/")
+    if (outIdx > 0) {
+      newPath += segments(0)
+      for (i <- 1 until outIdx)
+        newPath = newPath + "/" + segments(i)
+    }
 
     // Only create new instance if anything changed
     if (newPath == origPath)
@@ -400,7 +412,7 @@ object URI {
 
   private final val ipv6address = {
     // http://stackoverflow.com/a/17871737/1149944
-    val block = "[0-9a-f]{1,4}"
+    val block = "[0-9a-fA-F]{1,4}"
     val lelem = "(?:" + block + ":)"
     val relem = "(?::" + block + ")"
     val ipv4 = ipv4address
@@ -422,7 +434,7 @@ object URI {
       lelem + "{1,2}" + relem + "{1,3}:" + ipv4 + "|" + // 1::4:5:6:10.0.0.1     1:2::4:5:6:10.0.0.1  1:2::6:10.0.0.1
       lelem + relem + "{1,4}:" + ipv4 + "|" +           // 1::3:4:5:6:10.0.0.1   1::3:4:5:6:10.0.0.1  1::6:10.0.0.1
       "::" + lelem + "{1,5}" + ipv4 +                   // ::2:3:4:5:10.0.0.1    ::5:10.0.0.1         ::10.0.0.1
-      ")(?:%[0-9a-z]+)?"
+      ")(?:%[0-9a-zA-Z]+)?"
 
     // scalafmt: {}
 
@@ -437,14 +449,15 @@ object URI {
     // (25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])           # 2001:db8:3:4::192.0.2.33  64:ff9b::192.0.2.33 (IPv4-Embedded IPv6 Address)
   }
 
-  private val ipv6Re = new RegExp("^" + ipv6address + "$", "i")
+  private val ipv6Re: engine.RegExp =
+    engine.compile("^" + ipv6address + "$", engine.minimalFlags())
 
   // URI syntax parser. Based on RFC2396, RFC2732 and adaptations according to
   // JavaDoc.
   // - http://www.ietf.org/rfc/rfc2396.txt (see Appendix A for complete syntax)
   // - http://www.ietf.org/rfc/rfc2732.txt
 
-  private val uriRe = {
+  private val uriRe: engine.RegExp = {
     // We don't use any interpolators here to allow for constant folding
 
     ///////////////////
@@ -459,7 +472,7 @@ object URI {
     //                 "(" | ")"
 
     // escaped       = "%" hex hex
-    val escaped = "%[a-f0-9]{2}"
+    val escaped = "%[a-fA-F0-9]{2}"
 
     // other         = anything but: ASCII + control chars + no-break-space
     //                 SPACE_SEPARATOR + LINE_SEPARATOR + PARAGRAPH_SEPARATOR
@@ -468,21 +481,21 @@ object URI {
       "[^\u0000-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]"
 
     // uric          = reserved | unreserved | escaped | other
-    val uric = "(?:[;/?:@&=+$,\\[\\]a-z0-9-_.!~*'()]|" + escaped + "|" + other + ")"
+    val uric = "(?:[;/?:@&=+$,\\[\\]a-zA-Z0-9-_.!~*'()]|" + escaped + "|" + other + ")"
 
     // pchar         = unreserved | escaped | other |
     //                 ":" | "@" | "&" | "=" | "+" | "$" | ","
-    val pchar = "(?:[a-z0-9-_.!~*'():@&=+$,]|" + escaped + "|" + other + ")"
+    val pchar = "(?:[a-zA-Z0-9-_.!~*'():@&=+$,]|" + escaped + "|" + other + ")"
 
     ///////////////////
     ////  Server   ////
     ///////////////////
 
     // domainlabel   = alphanum | alphanum *( alphanum | "-" ) alphanum
-    val domainlabel = "(?:[a-z0-9]|[a-z0-9][a-z0-9-]*[a-z0-9])"
+    val domainlabel = "(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])"
 
     // toplabel      = alpha | alpha *( alphanum | "-" ) alphanum
-    val toplabel = "(?:[a-z]|[a-z][a-z0-9-]*[a-z0-9])"
+    val toplabel = "(?:[a-zA-Z]|[a-zA-Z][a-zA-Z0-9-]*[a-zA-Z0-9])"
 
     // hostname      = *( domainlabel "." ) toplabel [ "." ]
     val hostname = "(?:" + domainlabel + "\\.)*" + toplabel + "\\.?"
@@ -502,7 +515,7 @@ object URI {
 
     // userinfo      = *( unreserved | escaped | other |
     //                    ";" | ":" | "&" | "=" | "+" | "$" | "," )
-    val userinfo = "(?:[a-z0-9-_.!~*'();:&=+$,]|" + escaped + "|" + other + ")*"
+    val userinfo = "(?:[a-zA-Z0-9-_.!~*'();:&=+$,]|" + escaped + "|" + other + ")*"
 
     // server        = [ [ userinfo "@" ] hostport ]
     val server = "(?:(?:(" + userinfo + ")@)?" + hostport + ")?" /*CAPT*/
@@ -513,7 +526,7 @@ object URI {
 
     // reg_name      = 1*( unreserved | escaped | other | "$" | "," |
     //                     ";" | ":" | "@" | "&" | "=" | "+" )
-    val reg_name = "(?:[a-z0-9-_.!~*'()$,;:@&=+]|" + escaped + "|" + other + ")+"
+    val reg_name = "(?:[a-zA-Z0-9-_.!~*'()$,;:@&=+]|" + escaped + "|" + other + ")+"
 
     // authority     = server | reg_name
     val authority = server + "|" + reg_name
@@ -544,7 +557,7 @@ object URI {
     //                     ";" | "@" | "&" | "=" | "+" | "$" | "," )
 
     // rel_path      = rel_segment [ abs_path ]
-    val rel_path = "(?:[a-z0-9-_.!~*'();@&=+$,]|" + escaped + ")*(?:" + abs_path + ")?"
+    val rel_path = "(?:[a-zA-Z0-9-_.!~*'();@&=+$,]|" + escaped + ")*(?:" + abs_path + ")?"
 
     ///////////////////
     /// Query/Frag  ///
@@ -567,14 +580,14 @@ object URI {
     //                 "&" | "=" | "+" | "$" | ","
 
     // opaque_part   = uric_no_slash *uric
-    val opaque_part = "(?:[a-z0-9-_.!~*'();?:@&=+$,]|" + escaped + ")" + uric + "*"
+    val opaque_part = "(?:[a-zA-Z0-9-_.!~*'();?:@&=+$,]|" + escaped + ")" + uric + "*"
 
     ///////////////////
     ///    URIs     ///
     ///////////////////
 
     // scheme        = alpha *( alpha | digit | "+" | "-" | "." )
-    val scheme = "([a-z][a-z0-9+-.]*)" /*CAPT*/
+    val scheme = "([a-zA-Z][a-zA-Z0-9+-.]*)" /*CAPT*/
 
     // absoluteURI   = scheme ":" ( hier_part | opaque_part )
     val absoluteURI = scheme + ":(?:(" + hier_part + ")|(" + opaque_part + "))" /*2CAPT*/
@@ -586,7 +599,7 @@ object URI {
     // URI-reference = [ absoluteURI | relativeURI ] [ "#" fragment ]
     val uriRef = "^(?:" + absoluteURI + "|" + relativeURI + ")(?:#" + fragment + ")?$"
 
-    new RegExp(uriRef, "i")
+    engine.compile(uriRef, engine.minimalFlags())
   }
 
   private object Fields {
@@ -643,7 +656,7 @@ object URI {
       resStr += quoteUserInfo(userInfo) + "@"
 
     if (host != null) {
-      if (URI.ipv6Re.test(host))
+      if (engine.test(URI.ipv6Re, host))
         resStr += "[" + host + "]"
       else
         resStr += host
@@ -753,7 +766,7 @@ object URI {
     }
   }
 
-  private val quoteStr: js.Function1[String, String] = { (str: String) =>
+  private val quoteStr: java.util.function.Function[String, String] = { (str: String) =>
     val buf = StandardCharsets.UTF_8.encode(str)
 
     var res = ""
@@ -766,38 +779,34 @@ object URI {
   }
 
   /** matches any character not in unreserved, punct, escaped or other */
-  private val userInfoQuoteRe = new RegExp(
+  private val userInfoQuoteRe = engine.compile(
       // !other = [\u0000-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]
-      // Char class is: [:!other:^a-z0-9-_.!~*'(),;:$&+=%]
+      // Char class is: [:!other:^a-zA-Z0-9-_.!~*'(),;:$&+=%]
       "[\u0000- \"#/<>?@\\[-\\^`{-}" +
       "\u007f-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]|" +
-      "%(?![0-9a-f]{2})",
-      "ig")
+      "%(?![0-9a-fA-F]{2})",
+      engine.minimalFlags() + "g")
 
   /** Quote any character not in unreserved, punct, escaped or other */
-  private def quoteUserInfo(str: String) = {
-    import js.JSStringOps._
-    str.jsReplace(userInfoQuoteRe, quoteStr)
-  }
+  private def quoteUserInfo(str: String): String =
+    engine.replaceAll(userInfoQuoteRe, str, quoteStr)
 
   /** matches any character not in unreserved, punct, escaped, other or equal
    *  to '/' or '@'
    */
-  private val pathQuoteRe = new RegExp(
+  private val pathQuoteRe = engine.compile(
       // !other = [\u0000-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]
-      // Char class is: [:!other:^a-z0-9-_.!~*'(),;:$&+=%@/]
+      // Char class is: [:!other:^a-zA-Z0-9-_.!~*'(),;:$&+=%@/]
       "[\u0000- \"#<>?\\[-\\^`{-}" +
       "\u007f-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]|" +
-      "%(?![0-9a-f]{2})",
-      "ig")
+      "%(?![0-9a-fA-F]{2})",
+      engine.minimalFlags() + "g")
 
   /** Quote any character not in unreserved, punct, escaped, other or equal
    *  to '/' or '@'
    */
-  private def quotePath(str: String) = {
-    import js.JSStringOps._
-    str.jsReplace(pathQuoteRe, quoteStr)
-  }
+  private def quotePath(str: String): String =
+    engine.replaceAll(pathQuoteRe, str, quoteStr)
 
   /** matches any character not in unreserved, punct, escaped, other or equal
    *  to '@', '[' or ']'
@@ -806,48 +815,43 @@ object URI {
    *  in IPv6 addresses, but technically speaking they are in reserved
    *  due to RFC2732).
    */
-  private val authorityQuoteRe = new RegExp(
+  private val authorityQuoteRe: engine.RegExp = engine.compile(
       // !other = [\u0000-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]
-      // Char class is: [:!other:^a-z0-9-_.!~*'(),;:$&+=%@\[\]]
+      // Char class is: [:!other:^a-zA-Z0-9-_.!~*'(),;:$&+=%@\[\]]
       "[\u0000- \"#/<>?\\^`{-}" +
       "\u007f-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]|" +
-      "%(?![0-9a-f]{2})",
-      "ig")
+      "%(?![0-9a-fA-F]{2})",
+      engine.minimalFlags() + "g")
 
   /** Quote any character not in unreserved, punct, escaped, other or equal
    *  to '@'
    */
-  private def quoteAuthority(str: String) = {
-    import js.JSStringOps._
-    str.jsReplace(authorityQuoteRe, quoteStr)
-  }
+  private def quoteAuthority(str: String): String =
+    engine.replaceAll(authorityQuoteRe, str, quoteStr)
 
   /** matches any character not in unreserved, reserved, escaped or other */
-  private val illegalQuoteRe = new RegExp(
+  private val illegalQuoteRe: engine.RegExp = engine.compile(
       // !other = [\u0000-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]
-      // Char class is: [:!other:^a-z0-9-_.!~*'(),;:$&+=?/\\[\\]%]
+      // Char class is: [:!other:^a-zA-Z0-9-_.!~*'(),;:$&+=?/\\[\\]%]
       "[\u0000- \"#<>@\\^`{-}" +
       "\u007f-\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u2028\u2029]|" +
-      "%(?![0-9a-f]{2})",
-      "ig")
+      "%(?![0-9a-fA-F]{2})",
+      engine.minimalFlags() + "g")
 
   /** Quote any character not in unreserved, reserved, escaped or other */
-  private def quoteIllegal(str: String) = {
-    import js.JSStringOps._
-    str.jsReplace(illegalQuoteRe, quoteStr)
-  }
+  private def quoteIllegal(str: String): String =
+    engine.replaceAll(illegalQuoteRe, str, quoteStr)
 
   /** matches characters not in ASCII
    *
    *  Note: It is important that the match is maximal, since we might encounter
    *  surrogates that need to be encoded in one shot.
    */
-  private val nonASCIIQuoteRe = new RegExp("[^\u0000-\u007F]+", "g")
+  private val nonASCIIQuoteRe: engine.RegExp =
+    engine.compile("[^\u0000-\u007F]+", engine.minimalFlags() + "g")
 
-  private def quoteNonASCII(str: String) = {
-    import js.JSStringOps._
-    str.jsReplace(nonASCIIQuoteRe, quoteStr)
-  }
+  private def quoteNonASCII(str: String): String =
+    engine.replaceAll(nonASCIIQuoteRe, str, quoteStr)
 
   /** Case-insensitive comparison that accepts `null` values.
    *

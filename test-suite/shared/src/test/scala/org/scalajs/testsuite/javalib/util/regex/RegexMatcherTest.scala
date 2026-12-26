@@ -239,6 +239,7 @@ class RegexMatcherTest {
     }
   }
 
+  @noinline
   def checkGroups(matcher: Matcher, startEndMatch: (Int, Int, String)*): Unit = {
     assertEquals(startEndMatch.size - 1, matcher.groupCount)
 
