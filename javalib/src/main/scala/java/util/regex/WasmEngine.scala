@@ -82,8 +82,16 @@ private[regex] object WasmEngine extends Engine {
 
     val parser = new Parser(pattern, unicodeIgnoreCase)
     val root = parser.parseTopLevel()
-    val groupNodeMap = parser.groupNodeMap.toArray(new Array[Matcher](parser.groupNodeMap.size()))
-    new WasmRegExp(root, groupNodeMap, global, sticky)
+    val capturesLength = 2 * parser.groupNodeMap.size()
+
+    val program: Program = {
+      val builder = new ProgramBuilder(capturesLength)
+      root.codegen(builder)
+      builder.instructions.add(KindMatch)
+      builder.build()
+    }
+
+    new WasmRegExp(program, global, sticky)
   }
 
   @inline
@@ -236,20 +244,7 @@ private[regex] object WasmEngine extends Engine {
   }
 
   /** Corresponds to a `js.RegExp`. */
-  final class WasmRegExp(root: Matcher, groupNodeMap: Array[Matcher],
-      global: Boolean, sticky: Boolean) {
-
-    val capturingGroupsCount = groupNodeMap.length - 1
-
-    private val capturesLength = 2 * (1 + capturingGroupsCount)
-
-    private val program: Program = {
-      val builder = new ProgramBuilder(capturesLength)
-      root.codegen(builder)
-      builder.instructions.add(KindMatch)
-      builder.build()
-    }
-
+  final class WasmRegExp(program: Program, global: Boolean, sticky: Boolean) {
     var lastIndex: Int = 0
 
     def exec(input: String): WasmExecResult = {
@@ -273,11 +268,8 @@ private[regex] object WasmEngine extends Engine {
             lastIndex = 0
           null
         } else {
-          // val initState = new MatchState(input, lastIndex, new Captures(capturesLength))
-          // val r = root(initState, y => y)
-          // val r = coreAlgorithm(root, input, lastIndex, new Captures(capturesLength, totalStateLength))
-          val r = coreAlgorithm(
-              program, input, lastIndex, new Captures(capturesLength, program.totalStateSize), 0)
+          val initCaptures = new Captures(program.capturesLength, program.totalStateSize)
+          val r = coreAlgorithm(program, input, lastIndex, initCaptures, 0)
 
           r match {
             case Failure =>
@@ -309,8 +301,7 @@ private[regex] object WasmEngine extends Engine {
         if (global || sticky)
           this.lastIndex = e
 
-        val groups = new Array[String](groupNodeMap.length)
-        val captures = r.captures.truncate(capturesLength).set(0, lastIndex, e)
+        val captures = r.captures.truncate(program.capturesLength).set(0, lastIndex, e)
         new WasmExecResult(input, captures.toIndicesArray)
       }
     }
@@ -341,12 +332,11 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#pattern-matchstate]]
    */
-  private final class MatchState(val input: String, val endIndex: Int, val captures: Captures)
-      extends MatchResult
+  private final class MatchState(val endIndex: Int, val captures: Captures) extends MatchResult
 
   private object MatchState {
-    def apply(input: String, endIndex: Int, captures: Captures): MatchState =
-      new MatchState(input, endIndex, captures)
+    def apply(endIndex: Int, captures: Captures): MatchState =
+      new MatchState(endIndex, captures)
   }
 
   private object Failure extends MatchResult
@@ -365,30 +355,13 @@ private[regex] object WasmEngine extends Engine {
     // scalastyle:on return
   }
 
-  private final class ContinuationCons(
-      val node: Matcher,
-      val next: ContinuationCons // nullable
-  )
-
-  @inline
-  private def cons(head: Matcher, tail: ContinuationCons): ContinuationCons =
-    new ContinuationCons(head, tail)
-
   private final class Configuration(
-      val index: Int,
-      val captures: Captures,
-      val continuations: ContinuationCons // nullable
-  )
-
-  private val FailedConfiguration = new Configuration(-1, null, null)
-
-  private final class Configuration2(
       val index: Int,
       val captures: Captures,
       val pc: Int
   )
 
-  private val FailedConfiguration2 = new Configuration2(-1, null, -1)
+  private val FailedConfiguration = new Configuration(-1, null, -1)
 
   @inline
   private def indexPlusOneCodePoint(input: String, index: Int): Int = {
@@ -410,282 +383,44 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  private def coreAlgorithm(root: Matcher, input: String, startIndex: Int,
-      startCaptures: Captures): MatchResult = {
-    // https://algorithm.tamnd.com/backtracking-regex-matching/
+  private final val KindLiteralMatcher = 0
+  private final val KindBackwardLiteralMatcher = 1
+  private final val KindCheckMatcher = 2
+  private final val KindAtomicMatcher = 3
+  private final val KindCaretAssertion = 4
+  private final val KindDollarAssertion = 5
+  private final val KindWordBoundaryAssertion = 6
+  private final val KindBackReferenceMatcher = 7
+  private final val KindPositiveLookAroundMatcher = 8
+  private final val KindNegativeLookAroundMatcher = 9
+  private final val KindForwardDotMatcher = 10
+  private final val KindBackwardDotMatcher = 11
+  private final val KindForwardCharacterSetMatcher = 12
+  private final val KindBackwardCharacterSetMatcher = 13
+  private final val KindSplit = 14
+  private final val KindSplitReverse = 15
+  private final val KindSaveIndex = 16
+  private final val KindSetZero = 17
+  private final val KindErase = 18
+  private final val KindJump = 19
+  private final val KindIncAndJumpIfLt = 20
+  private final val KindIncAndJumpIfGe = 21
+  private final val KindLoopMinMaxChecks = 22
+  private final val KindLoopMinMaxProgressChecks = 23
+  private final val KindMatch = 24
 
-    // scalastyle:off return
+  @inline private def makeWithArg(op: Int, arg: Int): Int =
+    op | (arg << 5)
 
-    val inputLen = input.length()
+  @inline private def makeWithArg(op: Int, arg: Boolean): Int =
+    makeWithArg(op, boolToInt(arg))
 
-    val K = new java.util.ArrayList[Configuration](4)
-    K.add(FailedConfiguration)
+  @inline private def makeWithArgs(op: Int, arg1: Int, arg2: Int): Int =
+    op | (arg1 << 5) | (arg2 << (5 + 13))
 
-    @inline def push(index: Int, captures: Captures, conts: ContinuationCons): Unit =
-      K.add(new Configuration(index, captures, conts))
-
-    @inline @tailrec
-    def loop(index: Int, captures: Captures, conts: ContinuationCons): MatchResult = {
-      if (conts == null)
-        return (if (index >= 0) new MatchState(input, index, captures) else Failure)
-
-      val matcher = conts.node
-      val kTail = conts.next
-
-      val matcher0 = matcher
-
-      (matcher.kind: @switch) match {
-        case KindLiteralMatcher =>
-          val matcher = matcher0.asInstanceOf[LiteralMatcher]
-          val literal = matcher.literal
-          val endIndex = index + literal.length()
-          if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex)) {
-            loop(endIndex, captures, kTail)
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindBackwardLiteralMatcher =>
-          val matcher = matcher0.asInstanceOf[BackwardLiteralMatcher]
-          val literal = matcher.literal
-          val endIndex = index - literal.length()
-          if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex)) {
-            loop(endIndex, captures, kTail)
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindMatchAlternatives =>
-          val matcher = matcher0.asInstanceOf[MatchAlternatives]
-          push(index, captures, cons(matcher.m2, kTail))
-          loop(index, captures, cons(matcher.m1, kTail))
-
-        case KindMatchSequence =>
-          val matcher = matcher0.asInstanceOf[MatchSequence]
-          loop(index, captures, cons(matcher.m1, cons(matcher.m2, kTail)))
-
-        case KindRepeatMatcher =>
-          val matcher = matcher0.asInstanceOf[RepeatMatcher]
-          // https://262.ecma-international.org/15.0/index.html#sec-runtime-semantics-repeatmatcher-abstract-operation
-          import RepeatMatcher.MaxInfinity
-
-          val progressStateIndex = matcher.progressStateIndex
-          val counterStateIndex = matcher.counterStateIndex
-
-          val counter = if (counterStateIndex < 0) 0 else captures.getState(counterStateIndex)
-
-          if (counter == matcher.max) {
-            // Like EmptyMatcher
-            loop(index, captures, kTail)
-          } else {
-            val m = matcher.m
-            val parenCount = matcher.parenCount
-
-            var newCaptures =
-              if (parenCount == 0) captures // fast path; avoids allocating a new Captures
-              else captures.erase(matcher.parenIndex, parenCount)
-            if (counterStateIndex >= 0)
-              newCaptures = newCaptures.setState(counterStateIndex, counter + 1)
-            if (progressStateIndex >= 0)
-              newCaptures = newCaptures.setState(progressStateIndex, index)
-
-            if (counter < matcher.min) {
-              loop(index, newCaptures, cons(m, conts))
-            } else {
-              val nextTail =
-                if (progressStateIndex < 0) cons(m, conts)
-                else cons(m, cons(matcher.checkMatcher, conts))
-
-              if (matcher.greedy) {
-                push(index, captures, kTail)
-                loop(index, newCaptures, nextTail)
-              } else {
-                push(index, newCaptures, nextTail)
-                loop(index, captures, kTail)
-              }
-            }
-          }
-
-        case KindCheckMatcher =>
-          val matcher = matcher0.asInstanceOf[CheckMatcher]
-          if (index != captures.getState(matcher.stateIndex)) {
-            loop(index, captures, kTail)
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindAtomicMatcher =>
-          val matcher = matcher0.asInstanceOf[AtomicMatcher]
-          coreAlgorithm(matcher.m, input, index, captures) match {
-            case success: MatchState =>
-              loop(success.endIndex, success.captures, kTail)
-            case Failure =>
-              val config = K.removeLastInternal()
-              loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindCaretAssertion =>
-          if (index == 0) {
-            loop(index, captures, kTail)
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindDollarAssertion =>
-          if (index == inputLen) {
-            loop(index, captures, kTail)
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindWordBoundaryAssertion =>
-          val matcher = matcher0.asInstanceOf[WordBoundaryAssertion]
-          import WordBoundaryAssertion._
-          val a = isWordChar(input, index - 1)
-          val b = isWordChar(input, index)
-          val isBoundary = a != b
-          if (isBoundary != matcher.negated) {
-            loop(index, captures, kTail)
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindBackReferenceMatcher =>
-          val matcher = matcher0.asInstanceOf[BackReferenceMatcher]
-          // https://262.ecma-international.org/15.0/index.html#sec-backreference-matcher
-          val ref = captures.get(matcher.groupNumber)
-          if (ref._1 < 0) {
-            // That group was not matched; match an empty string
-            loop(index, captures, kTail)
-          } else {
-            val refStart = ref._1
-            val refLen = ref._2 - refStart
-
-            val forward = matcher.forward
-            val endIndex = if (forward) index + refLen else index - refLen
-            val lookAt = if (forward) index else endIndex
-
-            // regionMatches returns false on out-of-bounds
-            if (input.regionMatches(matcher.unicodeIgnoreCase, lookAt, input, refStart, refLen)) {
-              loop(endIndex, captures, kTail)
-            } else {
-              val config = K.removeLastInternal()
-              loop(config.index, config.captures, config.continuations)
-            }
-          }
-
-        case KindPositiveLookAroundMatcher =>
-          val matcher = matcher0.asInstanceOf[PositiveLookAroundMatcher]
-          coreAlgorithm(matcher.m, input, index, captures) match {
-            case success: MatchState =>
-              loop(index, success.captures, kTail)
-            case Failure =>
-              val config = K.removeLastInternal()
-              loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindNegativeLookAroundMatcher =>
-          val matcher = matcher0.asInstanceOf[NegativeLookAroundMatcher]
-          coreAlgorithm(matcher.m, input, index, captures) match {
-            case success: MatchState =>
-              val config = K.removeLastInternal()
-              loop(config.index, config.captures, config.continuations)
-            case Failure =>
-              loop(index, captures, kTail)
-          }
-
-        case KindForwardDotMatcher =>
-          if (index < inputLen) {
-            loop(indexPlusOneCodePoint(input, index), captures, kTail)
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindBackwardDotMatcher =>
-          if (index > 0) {
-            loop(indexMinusOneCodePoint(input, index), captures, kTail)
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindForwardCharacterSetMatcher =>
-          val matcher = matcher0.asInstanceOf[ForwardCharacterSetMatcher]
-          // https://262.ecma-international.org/15.0/index.html#sec-compileatom
-          if (index < inputLen) {
-            val cp = input.codePointAt(index)
-            val found = {
-              matcher.set.contains(cp) ||
-              (matcher.unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, matcher.set.contains(_)))
-            }
-            if (found != matcher.invert) {
-              loop(index + Character.charCount(cp), captures, kTail)
-            } else {
-              val config = K.removeLastInternal()
-              loop(config.index, config.captures, config.continuations)
-            }
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindBackwardCharacterSetMatcher =>
-          val matcher = matcher0.asInstanceOf[BackwardCharacterSetMatcher]
-          // https://262.ecma-international.org/15.0/index.html#sec-compileatom
-          if (index > 0) {
-            val cp = input.codePointBefore(index)
-            val found = {
-              matcher.set.contains(cp) ||
-              (matcher.unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, matcher.set.contains(_)))
-            }
-            if (found != matcher.invert) {
-              loop(index - Character.charCount(cp), captures, kTail)
-            } else {
-              val config = K.removeLastInternal()
-              loop(config.index, config.captures, config.continuations)
-            }
-          } else {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          }
-
-        case KindCapturingGroupMatcher =>
-          val matcher = matcher0.asInstanceOf[CapturingGroupMatcher]
-          val recordCaptureMatcher = new RecordCaptureMatcher(index, matcher.number)
-          loop(index, captures, cons(matcher.m, cons(recordCaptureMatcher, kTail)))
-
-        case KindRecordCaptureMatcher =>
-          val matcher = matcher0.asInstanceOf[RecordCaptureMatcher]
-          val origIndex = matcher.origIndex
-          val groupNumber = matcher.groupNumber
-          val newCaptures =
-            if (index >= origIndex) captures.set(groupNumber, origIndex, index)
-            else captures.set(groupNumber, index, origIndex)
-          loop(index, newCaptures, kTail)
-
-        case KindNonCapturingGroupMatcher =>
-          val matcher = matcher0.asInstanceOf[NonCapturingGroupMatcher]
-          loop(index, captures, cons(matcher.m, kTail))
-
-        case KindEmptyMatcher =>
-          loop(index, captures, kTail)
-      }
-    }
-
-    loop(startIndex, startCaptures, cons(root, null))
-
-    // scalastyle:on return
-  }
-
-  private final class ProgramBuilder(private var currentSize: Int) {
-    private var totalSize: Int = currentSize
+  private final class ProgramBuilder(capturesLength: Int) {
+    private var currentSize: Int = capturesLength
+    private var totalSize: Int = capturesLength
 
     val instructions = new ArrayList[Int]()
     val strings = new ArrayList[String]()
@@ -721,11 +456,12 @@ private[regex] object WasmEngine extends Engine {
       // System.out.println(Arrays.toString(strings.asInstanceOf[Array[AnyRef]]))
       // System.out.println(Arrays.toString(codePointSets.asInstanceOf[Array[AnyRef]]))
 
-      new Program(totalSize, instructionsArray, stringsArray, codePointSetsArray)
+      new Program(capturesLength, totalSize, instructionsArray, stringsArray, codePointSetsArray)
     }
   }
 
   private final class Program(
+      val capturesLength: Int,
       val totalStateSize: Int,
       val instructions: Array[Int],
       val strings: Array[String],
@@ -742,11 +478,11 @@ private[regex] object WasmEngine extends Engine {
 
     val inputLen = input.length()
 
-    val K = new java.util.ArrayList[Configuration2](4)
-    K.add(FailedConfiguration2)
+    val K = new java.util.ArrayList[Configuration](4)
+    K.add(FailedConfiguration)
 
     @inline def push(index: Int, captures: Captures, pc: Int): Unit =
-      K.add(new Configuration2(index, captures, pc))
+      K.add(new Configuration(index, captures, pc))
 
     @inline @tailrec
     def loop(index: Int, captures: Captures, pc: Int): MatchResult = {
@@ -1024,33 +760,13 @@ private[regex] object WasmEngine extends Engine {
           }
 
         case KindMatch =>
-          MatchState(input, index, captures)
+          MatchState(index, captures)
       }
     }
 
     loop(startIndex, startCaptures, startPC)
 
     // scalastyle:on return
-  }
-
-  /** A `MatcherContinuation`` is an *Abstract Closure* that takes one
-   *  [[MatchState]] argument and returns a [[MatchResult]] result.
-   *
-   *  The `MatcherContinuation` attempts to match the remaining portion
-   *  (specified by the closure's captured values) of the pattern against
-   *  `x.input`, starting at the intermediate state given by its `MatchState`
-   *  argument.
-   *
-   *  If the match succeeds, the `MatcherContinuation` returns the final
-   *  `MatchState` that it reached; if the match fails, it returns `Failure`.
-   *
-   *  This interface is intended to be used as a SAM type.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#pattern-matchercontinuation]]
-   */
-  @FunctionalInterface
-  private trait MatchContinuation {
-    def apply(x: MatchState): MatchResult
   }
 
   /** A regular expression node, which embeds the matching logic.
@@ -1073,92 +789,11 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#pattern-matcher]]
    */
-  private sealed abstract class Matcher(val kind: Int) {
+  private sealed abstract class Matcher {
     def definitelyNotEmpty: Boolean
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult
 
     def codegen(builder: ProgramBuilder): Unit
   }
-
-  private def assignStateIndices(matcher: Matcher, lastIndex: Int): Int = matcher match {
-    case matcher: RepeatMatcher =>
-      var last = lastIndex
-      if (matcher.min != 0 || matcher.max != RepeatMatcher.MaxInfinity) {
-        matcher.counterStateIndex = last
-        last += 1
-      }
-      if (!matcher.iterationDefinitelyNotEmpty && matcher.min != matcher.max) {
-        matcher.progressStateIndex = last
-        last += 1
-      }
-      assignStateIndices(matcher.m, last)
-
-    case matcher: AtomicMatcher =>
-      assignStateIndices(matcher.m, lastIndex)
-    case matcher: MatchAlternatives =>
-      assignStateIndices(matcher.m2, assignStateIndices(matcher.m1, lastIndex))
-    case matcher: MatchSequence =>
-      assignStateIndices(matcher.m2, assignStateIndices(matcher.m1, lastIndex))
-    case matcher: PositiveLookAroundMatcher =>
-      assignStateIndices(matcher.m, lastIndex)
-    case matcher: NegativeLookAroundMatcher =>
-      assignStateIndices(matcher.m, lastIndex)
-    case matcher: CapturingGroupMatcher =>
-      assignStateIndices(matcher.m, lastIndex)
-    case matcher: NonCapturingGroupMatcher =>
-      assignStateIndices(matcher.m, lastIndex)
-
-    case _:CheckMatcher | EmptyMatcher | CaretAssertion | DollarAssertion |
-        _:WordBoundaryAssertion | _:AnyLiteralMatcher | ForwardDotMatcher |
-        BackwardDotMatcher | _:ForwardCharacterSetMatcher |
-        _:BackwardCharacterSetMatcher | _:RecordCaptureMatcher |
-        _:BackReferenceMatcher =>
-      lastIndex
-  }
-
-  private final val KindLiteralMatcher = 0
-  private final val KindBackwardLiteralMatcher = 1
-  private final val KindMatchAlternatives = 2
-  private final val KindMatchSequence = 3
-  private final val KindRepeatMatcher = 4
-  private final val KindCheckMatcher = 5
-  private final val KindAtomicMatcher = 6
-  private final val KindCaretAssertion = 7
-  private final val KindDollarAssertion = 8
-  private final val KindWordBoundaryAssertion = 9
-  private final val KindBackReferenceMatcher = 10
-  private final val KindPositiveLookAroundMatcher = 11
-  private final val KindNegativeLookAroundMatcher = 12
-  private final val KindForwardDotMatcher = 13
-  private final val KindBackwardDotMatcher = 14
-  private final val KindForwardCharacterSetMatcher = 15
-  private final val KindBackwardCharacterSetMatcher = 16
-  private final val KindCapturingGroupMatcher = 17
-  private final val KindRecordCaptureMatcher = 18
-  private final val KindNonCapturingGroupMatcher = 19
-  private final val KindEmptyMatcher = 20
-
-  private final val KindSplit = 21
-  private final val KindSplitReverse = 22
-  private final val KindSaveIndex = 23
-  private final val KindSetZero = 24
-  private final val KindErase = 25
-  private final val KindJump = 26
-  private final val KindIncAndJumpIfLt = 27
-  private final val KindIncAndJumpIfGe = 28
-  private final val KindLoopMinMaxChecks = 29
-  private final val KindLoopMinMaxProgressChecks = 30
-  private final val KindMatch = 31
-
-  @inline private def makeWithArg(op: Int, arg: Int): Int =
-    op | (arg << 5)
-
-  @inline private def makeWithArg(op: Int, arg: Boolean): Int =
-    makeWithArg(op, boolToInt(arg))
-
-  @inline private def makeWithArgs(op: Int, arg1: Int, arg2: Int): Int =
-    op | (arg1 << 5) | (arg2 << (5 + 13))
 
   /** Repeat matcher.
    *
@@ -1166,57 +801,13 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class RepeatMatcher(val m: Matcher, val min: Int, val max: Int,
       val greedy: Boolean, val parenIndex: Int, val parenCount: Int, val checkIndex: Int)
-      extends Matcher(KindRepeatMatcher) {
+      extends Matcher {
 
     import RepeatMatcher._
 
     val iterationDefinitelyNotEmpty = m.definitelyNotEmpty
 
-    var counterStateIndex: Int = -1
-    var progressStateIndex: Int = -1
-
-    lazy val checkMatcher: CheckMatcher =
-      if (iterationDefinitelyNotEmpty) null
-      else new CheckMatcher(progressStateIndex)
-
     def definitelyNotEmpty: Boolean = min != 0 && iterationDefinitelyNotEmpty
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult =
-      loop(min, max, x, c)
-
-    private def loop(min: Int, max: Int, x: MatchState, c: MatchContinuation): MatchResult = {
-      if (max == 0) {
-        c(x)
-      } else {
-        val d: MatchContinuation = { y =>
-          if (min == 0 && y.endIndex == x.endIndex) {
-            Failure
-          } else {
-            val min2 = if (min == 0) 0 else min - 1
-            val max2 = if (max == MaxInfinity) MaxInfinity else max - 1
-            loop(min2, max2, y, c)
-          }
-        }
-
-        val xr =
-          if (parenCount == 0) x
-          else MatchState(x.input, x.endIndex, x.captures.erase(parenIndex, parenCount))
-
-        if (min != 0) {
-          m(xr, d)
-        } else if (!greedy) {
-          c(x) match {
-            case z: MatchState => z
-            case Failure       => m(xr, d)
-          }
-        } else {
-          m(xr, d) match {
-            case z: MatchState => z
-            case Failure       => c(x)
-          }
-        }
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
@@ -1331,34 +922,13 @@ private[regex] object WasmEngine extends Engine {
     final val MaxInfinity = -1
   }
 
-  private final class CheckMatcher(val stateIndex: Int) extends Matcher(KindCheckMatcher) {
-    if (stateIndex < 0)
-      throw new AssertionError("Trying to create a CheckMatcher with stateIndex negative")
-
-    def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = null
-
-    def codegen(builder: ProgramBuilder): Unit = ()
-  }
-
   /** Matcher for an atomic group.
    *
    *  This is generated around greedy quantifier to implement the semantics of
    *  possessive quantifiers.
    */
-  private final class AtomicMatcher(val m: Matcher) extends Matcher(KindAtomicMatcher) {
+  private final class AtomicMatcher(val m: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      /* Inspired by the logic for (?=...) lookaheads.
-       * The terminal continuation `y => y` prevents backtracking within `m`.
-       */
-      m(x, y => y) match {
-        case r: MatchState => c(r)
-        case Failure       => Failure
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
@@ -1383,10 +953,8 @@ private[regex] object WasmEngine extends Engine {
   }
 
   /** A forward literal matcher. */
-  private object EmptyMatcher extends Matcher(KindEmptyMatcher) {
+  private object EmptyMatcher extends Matcher {
     def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = c(x)
 
     def codegen(builder: ProgramBuilder): Unit = ()
   }
@@ -1398,18 +966,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchtwoalternatives]]
    */
-  private final class MatchAlternatives(val m1: Matcher, val m2: Matcher)
-      extends Matcher(KindMatchAlternatives) {
+  private final class MatchAlternatives(val m1: Matcher, val m2: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m1.definitelyNotEmpty && m2.definitelyNotEmpty
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      m1(x, c) match {
-        case r: MatchState =>
-          r
-        case Failure =>
-          m2(x, c)
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
@@ -1444,16 +1002,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchsequence]]
    */
-  private final class MatchSequence(val m1: Matcher, val m2: Matcher)
-      extends Matcher(KindMatchSequence) {
+  private final class MatchSequence(val m1: Matcher, val m2: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m1.definitelyNotEmpty || m2.definitelyNotEmpty
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      m1(x,
-          { y =>
-            m2(y, c)
-          })
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       m1.codegen(builder)
@@ -1486,15 +1036,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
-  private object CaretAssertion extends Matcher(KindCaretAssertion) {
+  private object CaretAssertion extends Matcher {
     def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      if (x.endIndex == 0)
-        c(x)
-      else
-        Failure
-    }
 
     def codegen(builder: ProgramBuilder): Unit =
       builder.instructions.add(KindCaretAssertion)
@@ -1504,15 +1047,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
-  private object DollarAssertion extends Matcher(KindDollarAssertion) {
+  private object DollarAssertion extends Matcher {
     def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      if (x.endIndex == x.input.length())
-        c(x)
-      else
-        Failure
-    }
 
     def codegen(builder: ProgramBuilder): Unit =
       builder.instructions.add(KindDollarAssertion)
@@ -1522,20 +1058,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
-  private final class WordBoundaryAssertion(val negated: Boolean)
-      extends Matcher(KindWordBoundaryAssertion) {
+  private final class WordBoundaryAssertion(val negated: Boolean) extends Matcher {
     def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      import WordBoundaryAssertion._
-      val a = isWordChar(x.input, x.endIndex - 1)
-      val b = isWordChar(x.input, x.endIndex)
-      val isBoundary = a != b
-      if (isBoundary != negated)
-        c(x)
-      else
-        Failure
-    }
 
     def codegen(builder: ProgramBuilder): Unit =
       builder.instructions.add(makeWithArg(KindWordBoundaryAssertion, negated))
@@ -1557,19 +1081,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
-  private final class PositiveLookAroundMatcher(val m: Matcher)
-      extends Matcher(KindPositiveLookAroundMatcher) {
-
+  private final class PositiveLookAroundMatcher(val m: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      m(x, y => y) match {
-        case Failure =>
-          Failure
-        case r: MatchState =>
-          c(MatchState(x.input, x.endIndex, r.captures))
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
@@ -1588,19 +1101,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
-  private final class NegativeLookAroundMatcher(val m: Matcher)
-      extends Matcher(KindNegativeLookAroundMatcher) {
-
+  private final class NegativeLookAroundMatcher(val m: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      m(x, y => y) match {
-        case _: MatchState =>
-          Failure
-        case Failure =>
-          c(x)
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
@@ -1615,22 +1117,11 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  private sealed abstract class AnyLiteralMatcher(_kind: Int) extends Matcher(_kind)
+  private sealed abstract class AnyLiteralMatcher extends Matcher
 
   /** A forward literal matcher. */
-  private final class LiteralMatcher(val literal: String)
-      extends AnyLiteralMatcher(KindLiteralMatcher) {
+  private final class LiteralMatcher(val literal: String) extends AnyLiteralMatcher {
     def definitelyNotEmpty: Boolean = true
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      import x._
-
-      val newEndIndex = endIndex + literal.length()
-      if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, newEndIndex))
-        c(MatchState(input, newEndIndex, captures))
-      else
-        Failure
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
@@ -1641,21 +1132,8 @@ private[regex] object WasmEngine extends Engine {
   }
 
   /** A backward literal matcher. */
-  private final class BackwardLiteralMatcher(val literal: String)
-      extends AnyLiteralMatcher(KindBackwardLiteralMatcher) {
+  private final class BackwardLiteralMatcher(val literal: String) extends AnyLiteralMatcher {
     def definitelyNotEmpty: Boolean = true
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      import x._
-
-      val startIndex = endIndex - literal.length()
-      if (startIndex >= 0 && input.startsWith(literal, startIndex) && isCodePointBoundary(
-              input, startIndex)) {
-        c(MatchState(input, startIndex, captures))
-      } else {
-        Failure
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
@@ -1669,16 +1147,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
-  private object ForwardDotMatcher extends Matcher(KindForwardDotMatcher) {
+  private object ForwardDotMatcher extends Matcher {
     def definitelyNotEmpty: Boolean = true
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      import x._
-      if (endIndex < input.length())
-        c(MatchState(input, input.offsetByCodePoints(endIndex, +1), captures))
-      else
-        Failure
-    }
 
     def codegen(builder: ProgramBuilder): Unit =
       builder.instructions.add(KindForwardDotMatcher)
@@ -1688,16 +1158,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
-  private object BackwardDotMatcher extends Matcher(KindBackwardDotMatcher) {
+  private object BackwardDotMatcher extends Matcher {
     def definitelyNotEmpty: Boolean = true
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      import x._
-      if (endIndex > 0)
-        c(MatchState(input, input.offsetByCodePoints(endIndex, -1), captures))
-      else
-        Failure
-    }
 
     def codegen(builder: ProgramBuilder): Unit =
       builder.instructions.add(KindBackwardDotMatcher)
@@ -1709,28 +1171,9 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class ForwardCharacterSetMatcher(
       val set: CodePointSet, val invert: Boolean, val unicodeIgnoreCase: Boolean)
-      extends Matcher(KindForwardCharacterSetMatcher) {
+      extends Matcher {
 
     def definitelyNotEmpty: Boolean = true
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      val input = x.input
-      val e = x.endIndex
-
-      if (e >= input.length()) {
-        Failure
-      } else {
-        val cp = input.codePointAt(e)
-        val found = {
-          set.contains(cp) ||
-          (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
-        }
-        if (found == invert)
-          Failure
-        else
-          c(MatchState(input, e + Character.charCount(cp), x.captures))
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       import builder._
@@ -1747,28 +1190,9 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class BackwardCharacterSetMatcher(
       val set: CodePointSet, val invert: Boolean, val unicodeIgnoreCase: Boolean)
-      extends Matcher(KindBackwardCharacterSetMatcher) {
+      extends Matcher {
 
     def definitelyNotEmpty: Boolean = true
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      val input = x.input
-      val e = x.endIndex
-
-      if (e <= 0) {
-        Failure
-      } else {
-        val cp = input.codePointBefore(e)
-        val found = {
-          set.contains(cp) ||
-          (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
-        }
-        if (found == invert)
-          Failure
-        else
-          c(MatchState(input, e - Character.charCount(cp), x.captures))
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       import builder._
@@ -1792,20 +1216,8 @@ private[regex] object WasmEngine extends Engine {
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
   private final class CapturingGroupMatcher(val number: Int, val m: Matcher, val forward: Boolean)
-      extends Matcher(KindCapturingGroupMatcher) {
+      extends Matcher {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      m(x,
-          { y =>
-            val xe = x.endIndex
-            val ye = y.endIndex
-            val cap =
-              if (forward) y.captures.set(number, xe, ye)
-              else y.captures.set(number, ye, xe)
-            c(MatchState(y.input, ye, cap))
-          })
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
@@ -1820,21 +1232,9 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  private final class RecordCaptureMatcher(val origIndex: Int, val groupNumber: Int)
-      extends Matcher(KindRecordCaptureMatcher) {
-    def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = null
-
-    def codegen(builder: ProgramBuilder): Unit = ()
-  }
-
   /** An explicit non-capturing group meant to prevent unintended fusion. */
-  private final class NonCapturingGroupMatcher(val m: Matcher)
-      extends Matcher(KindNonCapturingGroupMatcher) {
+  private final class NonCapturingGroupMatcher(val m: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = m(x, c)
 
     def codegen(builder: ProgramBuilder): Unit =
       m.codegen(builder)
@@ -1846,41 +1246,9 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class BackReferenceMatcher(val groupNumber: Int,
       val unicodeIgnoreCase: Boolean, val forward: Boolean)
-      extends Matcher(KindBackReferenceMatcher) {
+      extends Matcher {
 
     def definitelyNotEmpty: Boolean = false
-
-    def apply(x: MatchState, c: MatchContinuation): MatchResult = {
-      val input = x.input
-      val cap = x.captures
-      val r = cap.get(groupNumber)
-
-      if (r._1 < 0) {
-        // That group was not matched; match an empty string
-        c(x)
-      } else {
-        val e = x.endIndex
-        val rs = r._1
-        val re = r._2
-        val len = re - rs
-
-        val captured = input.substring(rs, re)
-
-        if (forward) {
-          val f = e + len
-          if (input.startsWith(captured, e) && isCodePointBoundary(input, f))
-            c(MatchState(input, f, cap))
-          else
-            Failure
-        } else {
-          val f = e - len
-          if (f >= 0 && input.startsWith(captured, f) && isCodePointBoundary(input, f))
-            c(MatchState(input, f, cap))
-          else
-            Failure
-        }
-      }
-    }
 
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
