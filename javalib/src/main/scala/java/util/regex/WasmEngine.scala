@@ -476,10 +476,6 @@ private[regex] object WasmEngine extends Engine {
 
           val counter = if (counterStateIndex < 0) 0 else captures.getState(counterStateIndex)
 
-          /* if (index == checkIndex) {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          } else */
           if (counter == matcher.max) {
             // Like EmptyMatcher
             loop(index, captures, kTail)
@@ -870,52 +866,6 @@ private[regex] object WasmEngine extends Engine {
             val config = K.removeLastInternal()
             loop(config.index, config.captures, config.pc)
           }
-
-        /*case KindRepeatMatcher =>
-          val matcher = matcher0.asInstanceOf[RepeatMatcher]
-          // https://262.ecma-international.org/15.0/index.html#sec-runtime-semantics-repeatmatcher-abstract-operation
-          import RepeatMatcher.MaxInfinity
-
-          val progressStateIndex = matcher.progressStateIndex
-          val counterStateIndex = matcher.counterStateIndex
-
-          val counter = if (counterStateIndex < 0) 0 else captures.getState(counterStateIndex)
-
-          /* if (index == checkIndex) {
-            val config = K.removeLastInternal()
-            loop(config.index, config.captures, config.continuations)
-          } else */
-          if (counter == matcher.max) {
-            // Like EmptyMatcher
-            loop(index, captures, kTail)
-          } else {
-            val m = matcher.m
-            val parenCount = matcher.parenCount
-
-            var newCaptures =
-              if (parenCount == 0) captures // fast path; avoids allocating a new Captures
-              else captures.erase(matcher.parenIndex, parenCount)
-            if (counterStateIndex >= 0)
-              newCaptures = newCaptures.setState(counterStateIndex, counter + 1)
-            if (progressStateIndex >= 0)
-              newCaptures = newCaptures.setState(progressStateIndex, index)
-
-            if (counter < matcher.min) {
-              loop(index, newCaptures, cons(m, conts))
-            } else {
-              val nextTail =
-                if (progressStateIndex < 0) cons(m, conts)
-                else cons(m, cons(matcher.checkMatcher, conts))
-
-              if (matcher.greedy) {
-                push(index, captures, kTail)
-                loop(index, newCaptures, nextTail)
-              } else {
-                push(index, newCaptures, nextTail)
-                loop(index, captures, kTail)
-              }
-            }
-          }*/
 
         case KindCheckMatcher =>
           if (index != captures.getState(opArg)) {
