@@ -82,7 +82,7 @@ private[regex] object WasmEngine extends Engine {
 
     val parser = new Parser(pattern, unicodeIgnoreCase)
     val root = parser.parseTopLevel()
-    val capturesLength = 2 * parser.groupNodeMap.size()
+    val capturesLength = 2 * (1 + parser.parsedGroupCount)
 
     val program: Program = {
       val builder = new ProgramBuilder(capturesLength)
@@ -1275,10 +1275,7 @@ private[regex] object WasmEngine extends Engine {
     private[this] var pIndex: Int = 0
     private[this] var forward: Boolean = true
 
-    val groupNodeMap = new ArrayList[Matcher]()
-    groupNodeMap.add(null) // index 0 is not used
-
-    def parsedGroupCount: Int = groupNodeMap.size() - 1
+    var parsedGroupCount: Int = 0
 
     def parseTopLevel(): Matcher =
       parseInsideParensAndClosingParen()
@@ -1357,12 +1354,10 @@ private[regex] object WasmEngine extends Engine {
             } else {
               // Capturing group
               pIndex += 1
-              val groupIndex = groupNodeMap.size()
-              groupNodeMap.add(null) // reserve slot before parsing inner
+              parsedGroupCount += 1
+              val groupIndex = parsedGroupCount
               val inner = parseInsideParensAndClosingParen()
-              val groupNode = new CapturingGroupMatcher(groupIndex, inner, forward)
-              groupNodeMap.set(groupIndex, groupNode)
-              groupNode
+              new CapturingGroupMatcher(groupIndex, inner, forward)
             }
 
           case '.' =>
