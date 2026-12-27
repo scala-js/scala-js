@@ -242,31 +242,12 @@ private[regex] object WasmEngine extends Engine {
     val capturingGroupsCount = groupNodeMap.length - 1
 
     private val capturesLength = 2 * (1 + capturingGroupsCount)
-    private val totalStateLength = assignStateIndices(root, capturesLength)
 
     private val program: Program = {
-      val buffer = new ArrayList[Int]()
-      val stringsBuf = new ArrayList[String]()
-      val codePointSetsBuf = new ArrayList[CodePointSet]()
-
-      root.codegen(buffer, stringsBuf, codePointSetsBuf)
-      buffer.add(KindMatch)
-
-      val instructions = new Array[Int](buffer.size())
-      for (i <- 0 until buffer.size())
-        instructions(i) = buffer.get(i)
-      val strings =
-        if (stringsBuf.isEmpty()) null
-        else stringsBuf.toArray(new Array[String](stringsBuf.size()))
-      val codePointSets =
-        if (codePointSetsBuf.isEmpty()) null
-        else codePointSetsBuf.toArray(new Array[CodePointSet](codePointSetsBuf.size()))
-
-      // System.out.println(Arrays.toString(instructions))
-      // System.out.println(Arrays.toString(strings.asInstanceOf[Array[AnyRef]]))
-      // System.out.println(Arrays.toString(codePointSets.asInstanceOf[Array[AnyRef]]))
-
-      new Program(instructions, strings, codePointSets)
+      val builder = new ProgramBuilder(capturesLength)
+      root.codegen(builder)
+      builder.instructions.add(KindMatch)
+      builder.build()
     }
 
     var lastIndex: Int = 0
@@ -296,7 +277,7 @@ private[regex] object WasmEngine extends Engine {
           // val r = root(initState, y => y)
           // val r = coreAlgorithm(root, input, lastIndex, new Captures(capturesLength, totalStateLength))
           val r = coreAlgorithm(
-              program, input, lastIndex, new Captures(capturesLength, totalStateLength), 0)
+              program, input, lastIndex, new Captures(capturesLength, program.totalStateSize), 0)
 
           r match {
             case Failure =>
@@ -707,7 +688,49 @@ private[regex] object WasmEngine extends Engine {
     // scalastyle:on return
   }
 
+  private final class ProgramBuilder(private var currentSize: Int) {
+    private var totalSize: Int = currentSize
+
+    val instructions = new ArrayList[Int]()
+    val strings = new ArrayList[String]()
+    val codePointSets = new ArrayList[CodePointSet]()
+
+    def allocState(): Int = {
+      currentSize += 1
+      if (currentSize > totalSize)
+        totalSize = currentSize
+      currentSize - 1
+    }
+
+    def deallocState(index: Int): Unit = {
+      if (index != currentSize - 1)
+        throw new AssertionError("something's wrong")
+      currentSize -= 1
+    }
+
+    def build(): Program = {
+      val instructionsArray = new Array[Int](instructions.size())
+      for (i <- 0 until instructions.size())
+        instructionsArray(i) = instructions.get(i)
+
+      val stringsArray =
+        if (strings.isEmpty()) null
+        else strings.toArray(new Array[String](strings.size()))
+
+      val codePointSetsArray =
+        if (codePointSets.isEmpty()) null
+        else codePointSets.toArray(new Array[CodePointSet](codePointSets.size()))
+
+      // System.out.println(Arrays.toString(instructions))
+      // System.out.println(Arrays.toString(strings.asInstanceOf[Array[AnyRef]]))
+      // System.out.println(Arrays.toString(codePointSets.asInstanceOf[Array[AnyRef]]))
+
+      new Program(totalSize, instructionsArray, stringsArray, codePointSetsArray)
+    }
+  }
+
   private final class Program(
+      val totalStateSize: Int,
       val instructions: Array[Int],
       val strings: Array[String],
       val codePointSets: Array[CodePointSet]
@@ -1105,8 +1128,7 @@ private[regex] object WasmEngine extends Engine {
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit
+    def codegen(builder: ProgramBuilder): Unit
   }
 
   private def assignStateIndices(matcher: Matcher, lastIndex: Int): Int = matcher match {
@@ -1246,8 +1268,16 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
+      val counterStateIndex =
+        if (min != 0 || max != RepeatMatcher.MaxInfinity) builder.allocState()
+        else -1
+      val progressStateIndex =
+        if (!iterationDefinitelyNotEmpty && min != max) builder.allocState()
+        else -1
+
       if (counterStateIndex >= 0)
         buffer.add(makeWithArg(KindSetZero, counterStateIndex))
 
@@ -1267,10 +1297,10 @@ private[regex] object WasmEngine extends Engine {
         if (min <= 1) {
           // Just in case; this is pointless, but RepeatMatcher must deal with it
           if (min == 1)
-            m.codegen(buffer, strings, codePointSets)
+            m.codegen(builder)
         } else {
           emitErase()
-          m.codegen(buffer, strings, codePointSets)
+          m.codegen(builder)
           buffer.add(makeWithArgs(KindIncAndJumpIfLt, counterStateIndex, startLabel))
           buffer.add(min)
         }
@@ -1278,7 +1308,7 @@ private[regex] object WasmEngine extends Engine {
         // Common case for '+'
 
         emitErase()
-        m.codegen(buffer, strings, codePointSets)
+        m.codegen(builder)
 
         if (max != MaxInfinity) {
           val endLabel = buffer.size() + 2 + 1
@@ -1298,7 +1328,7 @@ private[regex] object WasmEngine extends Engine {
 
         if (max != 1)
           emitErase()
-        m.codegen(buffer, strings, codePointSets)
+        m.codegen(builder)
 
         if (progressStateIndex >= 0)
           buffer.add(makeWithArg(KindCheckMatcher, progressStateIndex))
@@ -1317,7 +1347,7 @@ private[regex] object WasmEngine extends Engine {
           buffer.set(initSplitIndex, makeWithArg(KindSplitReverse, endLabel))
       } else {
         emitErase()
-        m.codegen(buffer, strings, codePointSets)
+        m.codegen(builder)
 
         val endLabel = buffer.size() + 5 + 1
 
@@ -1337,6 +1367,11 @@ private[regex] object WasmEngine extends Engine {
         else
           buffer.add(makeWithArg(KindSplit, startLabel))
       }
+
+      if (progressStateIndex >= 0)
+        builder.deallocState(progressStateIndex)
+      if (counterStateIndex >= 0)
+        builder.deallocState(counterStateIndex)
     }
   }
 
@@ -1354,8 +1389,7 @@ private[regex] object WasmEngine extends Engine {
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = null
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = ()
+    def codegen(builder: ProgramBuilder): Unit = ()
   }
 
   /** Matcher for an atomic group.
@@ -1376,12 +1410,13 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
       val initInstrIndex = buffer.size()
       buffer.add(KindAtomicMatcher) // rewritten later
 
-      m.codegen(buffer, strings, codePointSets)
+      m.codegen(builder)
       buffer.add(KindMatch)
 
       buffer.set(initInstrIndex, makeWithArg(KindAtomicMatcher, buffer.size()))
@@ -1403,8 +1438,7 @@ private[regex] object WasmEngine extends Engine {
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = c(x)
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = ()
+    def codegen(builder: ProgramBuilder): Unit = ()
   }
 
   /** An alternatives node such as `ab|cd`.
@@ -1427,18 +1461,19 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
       val splitIndex = buffer.size()
       buffer.add(KindSplit) // rewritten later
 
-      m1.codegen(buffer, strings, codePointSets)
+      m1.codegen(builder)
       val jumpIndex = buffer.size()
       buffer.add(KindJump) // rewritten later
 
       buffer.set(splitIndex, makeWithArg(KindSplit, buffer.size()))
 
-      m2.codegen(buffer, strings, codePointSets)
+      m2.codegen(builder)
 
       buffer.set(jumpIndex, makeWithArg(KindJump, buffer.size()))
     }
@@ -1470,10 +1505,9 @@ private[regex] object WasmEngine extends Engine {
           })
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      m1.codegen(buffer, strings, codePointSets)
-      m2.codegen(buffer, strings, codePointSets)
+    def codegen(builder: ProgramBuilder): Unit = {
+      m1.codegen(builder)
+      m2.codegen(builder)
     }
   }
 
@@ -1512,10 +1546,8 @@ private[regex] object WasmEngine extends Engine {
         Failure
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      buffer.add(KindCaretAssertion)
-    }
+    def codegen(builder: ProgramBuilder): Unit =
+      builder.instructions.add(KindCaretAssertion)
   }
 
   /** `$` assertion.
@@ -1532,10 +1564,8 @@ private[regex] object WasmEngine extends Engine {
         Failure
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      buffer.add(KindDollarAssertion)
-    }
+    def codegen(builder: ProgramBuilder): Unit =
+      builder.instructions.add(KindDollarAssertion)
   }
 
   /** `\b` or `\B` assertion, assuming the 'i' flag was not used.
@@ -1557,10 +1587,8 @@ private[regex] object WasmEngine extends Engine {
         Failure
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      buffer.add(makeWithArg(KindWordBoundaryAssertion, negated))
-    }
+    def codegen(builder: ProgramBuilder): Unit =
+      builder.instructions.add(makeWithArg(KindWordBoundaryAssertion, negated))
   }
 
   private object WordBoundaryAssertion {
@@ -1593,12 +1621,13 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
       val initInstrIndex = buffer.size()
       buffer.add(KindPositiveLookAroundMatcher) // rewritten later
 
-      m.codegen(buffer, strings, codePointSets)
+      m.codegen(builder)
       buffer.add(KindMatch)
 
       buffer.set(initInstrIndex, makeWithArg(KindPositiveLookAroundMatcher, buffer.size()))
@@ -1623,12 +1652,13 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
       val initInstrIndex = buffer.size()
       buffer.add(KindNegativeLookAroundMatcher) // rewritten later
 
-      m.codegen(buffer, strings, codePointSets)
+      m.codegen(builder)
       buffer.add(KindMatch)
 
       buffer.set(initInstrIndex, makeWithArg(KindNegativeLookAroundMatcher, buffer.size()))
@@ -1652,10 +1682,11 @@ private[regex] object WasmEngine extends Engine {
         Failure
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      buffer.add(makeWithArg(KindLiteralMatcher, strings.size()))
-      strings.add(literal)
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
+      buffer.add(makeWithArg(KindLiteralMatcher, builder.strings.size()))
+      builder.strings.add(literal)
     }
   }
 
@@ -1676,10 +1707,11 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      buffer.add(makeWithArg(KindBackwardLiteralMatcher, strings.size()))
-      strings.add(literal)
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
+      buffer.add(makeWithArg(KindBackwardLiteralMatcher, builder.strings.size()))
+      builder.strings.add(literal)
     }
   }
 
@@ -1698,10 +1730,8 @@ private[regex] object WasmEngine extends Engine {
         Failure
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      buffer.add(KindForwardDotMatcher)
-    }
+    def codegen(builder: ProgramBuilder): Unit =
+      builder.instructions.add(KindForwardDotMatcher)
   }
 
   /** Backward `.` matcher, which matches any single code point.
@@ -1719,10 +1749,8 @@ private[regex] object WasmEngine extends Engine {
         Failure
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      buffer.add(KindBackwardDotMatcher)
-    }
+    def codegen(builder: ProgramBuilder): Unit =
+      builder.instructions.add(KindBackwardDotMatcher)
   }
 
   /** Forward Matcher for a `CodePointSet`.
@@ -1754,10 +1782,11 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      import builder._
+
       val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
-      buffer.add(makeWithArg(KindForwardCharacterSetMatcher, arg))
+      instructions.add(makeWithArg(KindForwardCharacterSetMatcher, arg))
       codePointSets.add(set)
     }
   }
@@ -1791,10 +1820,11 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      import builder._
+
       val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
-      buffer.add(makeWithArg(KindBackwardCharacterSetMatcher, arg))
+      instructions.add(makeWithArg(KindBackwardCharacterSetMatcher, arg))
       codePointSets.add(set)
     }
   }
@@ -1827,14 +1857,15 @@ private[regex] object WasmEngine extends Engine {
           })
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
       val (startIndex, endIndex) =
         if (forward) (number * 2, number * 2 + 1)
         else (number * 2 + 1, number * 2)
 
       buffer.add(makeWithArg(KindSaveIndex, startIndex))
-      m.codegen(buffer, strings, codePointSets)
+      m.codegen(builder)
       buffer.add(makeWithArg(KindSaveIndex, endIndex))
     }
   }
@@ -1845,8 +1876,7 @@ private[regex] object WasmEngine extends Engine {
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = null
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = ()
+    def codegen(builder: ProgramBuilder): Unit = ()
   }
 
   /** An explicit non-capturing group meant to prevent unintended fusion. */
@@ -1856,10 +1886,8 @@ private[regex] object WasmEngine extends Engine {
 
     def apply(x: MatchState, c: MatchContinuation): MatchResult = m(x, c)
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
-      m.codegen(buffer, strings, codePointSets)
-    }
+    def codegen(builder: ProgramBuilder): Unit =
+      m.codegen(builder)
   }
 
   /** A back reference.
@@ -1904,8 +1932,9 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    def codegen(buffer: ArrayList[Int], strings: ArrayList[String],
-        codePointSets: ArrayList[CodePointSet]): Unit = {
+    def codegen(builder: ProgramBuilder): Unit = {
+      val buffer = builder.instructions
+
       val arg = boolToInt(forward) | (boolToInt(unicodeIgnoreCase) << 1) | (groupNumber << 2)
       buffer.add(makeWithArg(KindBackReferenceMatcher, arg))
     }
