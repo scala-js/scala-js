@@ -70,9 +70,7 @@ object Boolean {
   @inline def parseBoolean(s: String): scala.Boolean = {
     /* The only code points that case-fold to 't' 'r' 'u' 'e' are their
      * ASCII uppercase counterparts. (This is not true for 'i', for example.)
-     * Assumption check (last checked on JDK 25):
-     *   for (cp <- 0x80 to Character.MAX_CODE_POINT; l <- "true")
-     *     assert(!Character.toString(cp).equalsIgnoreCase(l.toString()), cp.toHexString)
+     * That assumption is checked by UnicodeDataGen.
      * Therefore, we can perform an efficient test that does not need the
      * Unicode database.
      */
