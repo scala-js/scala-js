@@ -231,8 +231,7 @@ final class FunctionBuilder(
    *  }}}
    *
    *  All the alternative values must be non-negative and distinct, but they need not be
-   *  consecutive. The highest one must be strictly smaller than 128, as a safety precaution against
-   *  generating unexpectedly large tables.
+   *  consecutive.
    *
    *  @param scrutineeSig
    *    The signature of the `scrutinee` block, *excluding* the i32 result that will be switched
@@ -253,7 +252,6 @@ final class FunctionBuilder(
         s"(scrutinee results: ${scrutineeSig.results}; clause params: ${clauseSig.params})")
 
     val numCases = clauses.map(_._1.max).max + 1
-    require(numCases <= 128, s"Too many cases for switch: $numCases")
 
     // Allocate all the labels we will use
     val doneLabel = genLabel()
