@@ -514,6 +514,404 @@ class MathTest {
     test(Float.NaN, -5.0f)
   }
 
+  @Test def fmaDouble(): Unit = {
+    import Double.{
+      MinPositiveValue => MinPos,
+      PositiveInfinity => PosInf,
+      NegativeInfinity => NegInf,
+      NaN
+    }
+    import JDouble.{MIN_NORMAL => MinNormal}
+    import Math.fma
+
+    val MaxSubnormal = 2.225073858507201e-308 // nextDown(MinNormal)
+
+    def hf(s: String): Double = java.lang.Double.parseDouble(s)
+
+    // Specials
+
+    for (x <- List(+0.0, -0.0, NaN, PosInf, NegInf, 56.5, -103.25)) {
+      // JavaDoc: > If any argument is NaN, the result is NaN.
+      for (y <- List(+0.0, -0.0, NaN, PosInf, NegInf, 56.5, -103.25)) {
+        assertSameDouble(s"$x, $y", NaN, fma(NaN, x, y))
+        assertSameDouble(s"$x, $y", NaN, fma(x, NaN, y))
+        assertSameDouble(s"$x, $y", NaN, fma(x, y, NaN))
+      }
+
+      // > If one of the first two arguments is infinite and the other is zero, the result is NaN.
+      assertSameDouble(s"$x", NaN, fma(PosInf, +0.0, x))
+      assertSameDouble(s"$x", NaN, fma(PosInf, -0.0, x))
+      assertSameDouble(s"$x", NaN, fma(NegInf, +0.0, x))
+      assertSameDouble(s"$x", NaN, fma(NegInf, -0.0, x))
+      assertSameDouble(s"$x", NaN, fma(+0.0, PosInf, x))
+      assertSameDouble(s"$x", NaN, fma(-0.0, PosInf, x))
+      assertSameDouble(s"$x", NaN, fma(+0.0, NegInf, x))
+      assertSameDouble(s"$x", NaN, fma(-0.0, NegInf, x))
+
+      /* > If the exact product of the first two arguments is infinite
+       * > (in other words, at least one of the arguments is infinite and the
+       * > other is neither zero nor NaN) and the third argument is an infinity
+       * > of the opposite sign, the result is NaN.
+       */
+      if (x != 0.0 && !x.isNaN) {
+        val infSameSignAsX = Math.copySign(PosInf, x)
+
+        assertSameDouble(s"$x", NaN, fma(PosInf, x, -infSameSignAsX))
+        assertSameDouble(s"$x", NaN, fma(NegInf, x, infSameSignAsX))
+        assertSameDouble(s"$x", NaN, fma(x, PosInf, -infSameSignAsX))
+        assertSameDouble(s"$x", NaN, fma(x, NegInf, infSameSignAsX))
+
+        assertSameDouble(s"$x", infSameSignAsX, fma(PosInf, x, infSameSignAsX))
+        assertSameDouble(s"$x", -infSameSignAsX, fma(NegInf, x, -infSameSignAsX))
+        assertSameDouble(s"$x", infSameSignAsX, fma(x, PosInf, infSameSignAsX))
+        assertSameDouble(s"$x", -infSameSignAsX, fma(x, NegInf, -infSameSignAsX))
+      }
+    }
+
+    // Zero results because of multiplication by 0
+
+    assertSameDouble(+0.0, fma(+0.0, +5.0, +0.0))
+    assertSameDouble(+0.0, fma(+0.0, -5.0, +0.0))
+    assertSameDouble(+0.0, fma(+5.0, +0.0, +0.0))
+    assertSameDouble(+0.0, fma(-5.0, +0.0, +0.0))
+    assertSameDouble(+0.0, fma(+0.0, +5.0, -0.0))
+    assertSameDouble(-0.0, fma(+0.0, -5.0, -0.0))
+    assertSameDouble(+0.0, fma(+5.0, +0.0, -0.0))
+    assertSameDouble(-0.0, fma(-5.0, +0.0, -0.0))
+
+    // Complete underflow with a zero addition
+
+    assertSameDouble(+0.0, fma(MinPos, MinPos, +0.0))
+    assertSameDouble(-0.0, fma(MinPos, -MinPos, +0.0))
+    assertSameDouble(-0.0, fma(-MinPos, MinPos, +0.0))
+    assertSameDouble(+0.0, fma(-MinPos, -MinPos, +0.0))
+    assertSameDouble(+0.0, fma(MinPos, MinPos, -0.0))
+    assertSameDouble(-0.0, fma(MinPos, -MinPos, -0.0))
+    assertSameDouble(-0.0, fma(-MinPos, MinPos, -0.0))
+    assertSameDouble(+0.0, fma(-MinPos, -MinPos, -0.0))
+
+    // Complete underflow with non-zero inputs
+
+    assertSameDouble(
+        +0.0, fma(1.7377773466863206e-151, 3.648896890638589e-159, -6.3409703569459e-310))
+    assertSameDouble(
+        -0.0, fma(1.3319436144879681e-151, 1.5621976803919535e-159, -2.080759224966e-310))
+    assertSameDouble(+0.0, fma(1.9687885562358497e-151, 1.600686569901269e-160, -3.151413400942e-311))
+    assertSameDouble(
+        -0.0, fma(1.7377773466863206e-151, -3.648896890638589e-159, 6.3409703569459e-310))
+    assertSameDouble(
+        +0.0, fma(-1.3319436144879681e-151, 1.5621976803919535e-159, 2.080759224966e-310))
+    assertSameDouble(-0.0, fma(1.9687885562358497e-151, -1.600686569901269e-160, 3.151413400942e-311))
+
+    // Gradual underflow
+
+    assertSameDouble(
+        1.11e-321, fma(4.4300641735474265e-152, 2.6157650869134378e-154, -1.158800719795139e-305))
+    assertSameDouble(
+        3.16e-322, fma(1.7689659899810932e-152, 2.404368878255236e-154, -4.253246773002504e-306))
+    assertSameDouble(
+        -1.11e-321, fma(4.4300641735474265e-152, -2.6157650869134378e-154, 1.158800719795139e-305))
+    assertSameDouble(
+        -3.16e-322, fma(-1.7689659899810932e-152, 2.404368878255236e-154, 4.253246773002504e-306))
+
+    // Limit between rounding down to zero or up to MinPos
+
+    assertSameDouble(+0.0, fma(MinPos, 1.4541328136802254, -MinPos))
+    assertSameDouble(+MinPos, fma(1.5458671863197746, MinPos, -MinPos))
+    assertSameDouble(+0.0, fma(1.5, MinPos, -MinPos)) // tie break to even
+    assertSameDouble(-0.0, fma(1.5, MinPos, -MinPos * 2.0)) // tie break to even
+    assertSameDouble(-0.0, fma(1.5458671863197746, MinPos, -MinPos * 2.0))
+    assertSameDouble(-MinPos, fma(MinPos, 1.4541328136802254, -MinPos * 2.0))
+
+    assertSameDouble(-0.0, fma(-MinPos, 1.4541328136802254, MinPos))
+    assertSameDouble(-MinPos, fma(1.5458671863197746, -MinPos, MinPos))
+    assertSameDouble(-0.0, fma(-1.5, MinPos, MinPos)) // tie break to even
+    assertSameDouble(+0.0, fma(1.5, -MinPos, MinPos * 2.0)) // tie break to even
+    assertSameDouble(+0.0, fma(-1.5458671863197746, MinPos, MinPos * 2.0))
+    assertSameDouble(+MinPos, fma(MinPos, -1.4541328136802254, MinPos * 2.0))
+
+    // Limit between rounding down to largest-subnormal or up to smallest-normal
+
+    assertSameDouble(MinNormal, fma(MinPos, -0.49999999999999994, MinNormal))
+    assertSameDouble(MinNormal, fma(MinPos, -0.5, MinNormal)) // tie break to even
+    assertSameDouble(MaxSubnormal, fma(MinPos, -0.5000000000000001, MinNormal))
+    assertSameDouble(-MinNormal, fma(MinPos, 0.49999999999999994, -MinNormal))
+    assertSameDouble(-MinNormal, fma(MinPos, 0.5, -MinNormal)) // tie break to even
+    assertSameDouble(-MaxSubnormal, fma(MinPos, 0.5000000000000001, -MinNormal))
+
+    // Product overflows, but addition saves it or almost saves it
+
+    assertSameDouble(Double.MaxValue, fma(8.98846567431158e307, 2.0, -9.979201547673601e291))
+    assertSameDouble(PosInf, fma(8.98846567431158e307, 2.0, -9.9792015476736e291))
+    assertSameDouble(PosInf, fma(8.98846567431158e307, 2.0, -9.979201547673598e291))
+    assertSameDouble(PosInf, fma(8.98846567431158e307, 2.0, -Double.MinPositiveValue))
+    assertSameDouble(-Double.MaxValue, fma(8.98846567431158e307, -2.0, 9.979201547673601e291))
+    assertSameDouble(NegInf, fma(8.98846567431158e307, -2.0, 9.9792015476736e291))
+    assertSameDouble(NegInf, fma(8.98846567431158e307, -2.0, 9.979201547673598e291))
+
+    // Other cases of overflow close to the boundary
+
+    assertSameDouble(PosInf, fma(8.98846567431158e307, 2.0, -0.0))
+    assertSameDouble(PosInf, fma(8.98846567431158e307, 2.0, +9.979201547673598e291))
+    assertSameDouble(PosInf, fma(Double.MaxValue, 2.0, +0.1))
+    assertSameDouble(PosInf, fma(Double.MaxValue, 2.0, -0.1))
+    assertSameDouble(Double.MaxValue, fma(Double.MaxValue, 2.0, -Double.MaxValue))
+    assertSameDouble(PosInf, fma(Double.MaxValue, 2.0, +Double.MaxValue))
+
+    /* Test cases ported from Go's test suite, under a BSD-style license.
+     * https://github.com/golang/go/blob/eb0f49bc956748d26120444f14adfc6fad77e18e/src/math/all_test.go#L2096-L2164
+     * License: https://github.com/golang/go/blob/eb0f49bc956748d26120444f14adfc6fad77e18e/LICENSE
+     */
+
+    def test(x: Double, y: Double, z: Double, expected: Double): Unit =
+      assertSameDouble(expected, fma(x, y, z))
+
+    // Large exponent spread
+    test(-3.999999999999087, -1.1123914289620494e-16, -7.999877929687506, -7.999877929687505)
+    test(3.999999999999087, 1.1123914289620494e-16, 7.999877929687506, 7.999877929687507)
+    test(-262112.0000004768, -0.06251525855623184, 1.1102230248837136e-16, 16385.99945072085)
+    test(-6.462348523533467e-27, -2.3763644720331857e-211, 4.000000000931324, 4.000000000931324)
+
+    // Effective addition
+    test(-2.0000000037252907, 6.7904383376e-313, -3.3951933161e-313, -1.697607001654e-312)
+    test(-0.12499999999999999, 512.007568359375, -1.4193627164960366e-16, -64.00094604492188)
+    test(-2.7550648847397148e-39, -3.4028301595800694e+38, 0.9960937495343386, 1.9335955376735676)
+    test(5.723369164769208e+24, 3.8149300927159385e-06, 1.84489958778182e+19, 4.028324913621874e+19)
+    test(-0.4843749999990904, -3.6893487872543293e+19, 9.223653786709391e+18, 2.7093936974938993e+19)
+    test(-3.8146972665201165e-06, 4.2949672959999385e+09, -2.2204460489938386e-16,
+        -16384.000003844263)
+    test(6.98156394130982e-309, -1.1072962560000002e+09, -4.4414561548793455e-308,
+        -7.73065965765153e-300)
+
+    // Effective subtraction
+    test(5e-324, 4.5, -2e-323, 0)
+    test(5e-324, 7, -3.5e-323, 0)
+    test(5e-324, 0.5000000000000001, -5e-324, -0.0)
+    test(-2.1240680525e-314, -1.233647078189316e+308, -0.25781249999954525, -0.25780987964919844)
+    test(8.579992955364441e-308, 0.6037391876780558, -4.4501307410480706e-308, 7.29947236107098e-309)
+    test(
+        -4.450143471986689e-308, -0.9960937499927239, -4.450419332475649e-308, -1.7659233458788e-310)
+    test(
+        1.4932076393918112, -2.2248022430460833e-308, 4.449875571054211e-308, 1.127783865601762e-308)
+
+    // Overflow
+    test(-2.288020632214759e+38, -8.98846570988901e+307, 1.7696041796300924e+308, PosInf)
+    test(1.4888652783208255e+308, -9.007199254742012e+15, -6.807282911929205e+38, NegInf)
+    test(9.142703268902826e+192, -1.3504889569802838e+296, -1.9082200803806996e-89, NegInf)
+
+    // Finite x and y, but non-finite z.
+    test(31.99218749627471, -1.7976930544991702e+308, PosInf, PosInf)
+    test(-1.7976931281784667e+308, -2.0009765625002265, NegInf, NegInf)
+
+    // Special
+    test(0, 0, 0, 0)
+    test(-0.0, 0, 0, 0)
+    test(0, 0, -0.0, 0)
+    test(-0.0, 0, -0.0, -0.0)
+    test(-1.1754226043408471e-38, NaN, PosInf, NaN)
+    test(0, 0, 2.22507385643494e-308, 2.22507385643494e-308)
+    test(-8.65697792e+09, NaN, -7.516192799999999e+09, NaN)
+    test(-0.00012207403779029757, 3.221225471996093e+09, NaN, NaN)
+    test(NegInf, 0.1252441407414153, -1.387184532981584e-76, NegInf)
+    test(PosInf, 1.525878907671432e-05, -9.214364835452549e+18, PosInf)
+
+    // Random
+    test(0.1777916152213626, -32.000015266239636, -2.2204459148334633e-16, -5.689334401293007)
+    test(-2.0816681711722314e-16, -0.4997558592585846, -0.9465627129124969, -0.9465627129124968)
+    test(-1.9999997615814211, 1.8518819259933516e+19, 16.874999999999996, -3.703763410463646e+19)
+    test(-0.12499994039717421, 32767.99999976135, -2.0752587082923246e+19, -2.075258708292325e+19)
+    test(7.705600568510257e-34, -1.801432979000528e+16, -0.17224197722973714, -0.17224197722973716)
+    test(3.8988133103758913e-308, -0.9848632812499999, 3.893879244098556e-308, 5.40811742605814e-310)
+    test(-0.012651981190687427, 6.911985574912436e+38, 6.669240527007144e+18, -8.745031148409496e+36)
+    test(
+        4.612811918325842e+18, 1.4901161193847641e-08, 2.6077032311277997e-08, 6.873625395187494e+10)
+    test(-9.094947033611148e-13, 4.450691014249257e-308, 2.086006742350485e-308,
+        2.086006742346437e-308)
+    test(-7.751454006381804e-05, 5.588653777189071e-308, -2.2207280111272877e-308,
+        -2.2211612130544025e-308)
+
+    // Issue https://github.com/golang/go/issues/61130 (exact cancellation)
+    test(-1.0, 1.0, 1.0, 0.0)
+    test(1.0, 1.0, -1.0, 0.0)
+
+    // Issue https://github.com/golang/go/issues/73757
+    test(MinNormal, -MinNormal, 0.0, -0.0)
+    test(-0.0, 1.0, 0.0, 0.0)
+    test(1.0, -0.0, 0.0, 0.0)
+  }
+
+  @Test def fmaFloat(): Unit = {
+    import Float.{
+      MinPositiveValue => MinPos,
+      PositiveInfinity => PosInf,
+      NegativeInfinity => NegInf,
+      NaN
+    }
+    import Math.fma
+
+    import java.lang.Float.{intBitsToFloat => fromBits}
+
+    // Specials
+
+    for (x <- List(+0.0f, -0.0f, NaN, PosInf, NegInf, 56.5f, -103.25f)) {
+      // JavaDoc: > If any argument is NaN, the result is NaN.
+      for (y <- List(+0.0f, -0.0f, NaN, PosInf, NegInf, 56.5f, -103.25f)) {
+        assertSameFloat(s"$x, $y", NaN, fma(NaN, x, y))
+        assertSameFloat(s"$x, $y", NaN, fma(x, NaN, y))
+        assertSameFloat(s"$x, $y", NaN, fma(x, y, NaN))
+      }
+
+      // > If one of the first two arguments is infinite and the other is zero, the result is NaN.
+      assertSameFloat(s"$x", NaN, fma(PosInf, +0.0f, x))
+      assertSameFloat(s"$x", NaN, fma(PosInf, -0.0f, x))
+      assertSameFloat(s"$x", NaN, fma(NegInf, +0.0f, x))
+      assertSameFloat(s"$x", NaN, fma(NegInf, -0.0f, x))
+      assertSameFloat(s"$x", NaN, fma(+0.0f, PosInf, x))
+      assertSameFloat(s"$x", NaN, fma(-0.0f, PosInf, x))
+      assertSameFloat(s"$x", NaN, fma(+0.0f, NegInf, x))
+      assertSameFloat(s"$x", NaN, fma(-0.0f, NegInf, x))
+
+      /* > If the exact product of the first two arguments is infinite
+       * > (in other words, at least one of the arguments is infinite and the
+       * > other is neither zero nor NaN) and the third argument is an infinity
+       * > of the opposite sign, the result is NaN.
+       */
+      if (x != 0.0f && !x.isNaN) {
+        val infSameSignAsX = Math.copySign(PosInf, x)
+
+        assertSameFloat(s"$x", NaN, fma(PosInf, x, -infSameSignAsX))
+        assertSameFloat(s"$x", NaN, fma(NegInf, x, infSameSignAsX))
+        assertSameFloat(s"$x", NaN, fma(x, PosInf, -infSameSignAsX))
+        assertSameFloat(s"$x", NaN, fma(x, NegInf, infSameSignAsX))
+
+        assertSameFloat(s"$x", infSameSignAsX, fma(PosInf, x, infSameSignAsX))
+        assertSameFloat(s"$x", -infSameSignAsX, fma(NegInf, x, -infSameSignAsX))
+        assertSameFloat(s"$x", infSameSignAsX, fma(x, PosInf, infSameSignAsX))
+        assertSameFloat(s"$x", -infSameSignAsX, fma(x, NegInf, -infSameSignAsX))
+      }
+    }
+
+    // Zero results
+
+    assertSameFloat(+0.0f, fma(MinPos, MinPos, +0.0f))
+    assertSameFloat(-0.0f, fma(MinPos, -MinPos, +0.0f))
+    assertSameFloat(-0.0f, fma(-MinPos, MinPos, +0.0f))
+    assertSameFloat(+0.0f, fma(-MinPos, -MinPos, +0.0f))
+    assertSameFloat(+0.0f, fma(MinPos, MinPos, -0.0f))
+    assertSameFloat(-0.0f, fma(MinPos, -MinPos, -0.0f))
+    assertSameFloat(-0.0f, fma(-MinPos, MinPos, -0.0f))
+    assertSameFloat(+0.0f, fma(-MinPos, -MinPos, -0.0f))
+    assertSameFloat(+0.0f, fma(+0.0f, +5.0f, +0.0f))
+    assertSameFloat(+0.0f, fma(+0.0f, -5.0f, +0.0f))
+    assertSameFloat(+0.0f, fma(+5.0f, +0.0f, +0.0f))
+    assertSameFloat(+0.0f, fma(-5.0f, +0.0f, +0.0f))
+    assertSameFloat(+0.0f, fma(+0.0f, +5.0f, -0.0f))
+    assertSameFloat(-0.0f, fma(+0.0f, -5.0f, -0.0f))
+    assertSameFloat(+0.0f, fma(+5.0f, +0.0f, -0.0f))
+    assertSameFloat(-0.0f, fma(-5.0f, +0.0f, -0.0f))
+
+    /* Test cases ported from Go's test suite, under a BSD-style license.
+     * https://github.com/golang/go/blob/eb0f49bc956748d26120444f14adfc6fad77e18e/src/math/all_test.go#L2166-L2253
+     * License: https://github.com/golang/go/blob/eb0f49bc956748d26120444f14adfc6fad77e18e/LICENSE
+     */
+
+    def test(x: Float, y: Float, z: Float, expected: Float): Unit =
+      assertSameFloat(expected, fma(x, y, z))
+
+    // Large exponent spread
+    test(-1.18329015e-29f, 0.035157196f, -3.9999857f, -3.9999857f)
+    test(0.27800223f, 1.1754941e-38f, -6.283335e8f, -6.283335e8f)
+    test(-2.0000002f, 32768.242f, -3.376031e38f, -3.376031e38f)
+    test(-3.9999998f, 1.359669e-38f, 0.25000003f, 0.25000003f)
+
+    // Effective addition
+    test(0.248291f, 1.342515e8f, 6.711115e7f, 1.0044459e8f)
+    test(253.99608f, -1.0000001f, -0.24993894f, -254.24605f)
+    test(7.999817f, -0.10601559f, -15.995849f, -16.843954f)
+    test(4.0000005f, -0.16831821f, -3.3554428e7f, -3.3554428e7f)
+
+    // Effective subtraction
+    test(192.00024f, -0.12646483f, 127.99999f, 103.71871f)
+    test(-7.25f, -170.03188f, -0.2812519f, 1232.4498f)
+    test(-1.0000001f, -0.9953011f, -0.49999997f, 0.49530128f)
+    test(4.023437f, 1.4210853e-14f, -7.273884e-15f, 4.9902587e-14f)
+
+    /* Double rounding
+     * (x.toDouble * y.toDouble + z.toDouble).toFloat is incorrect because the
+     * Double sum rounds to exactly a Float midpoint. The true result can be
+     * either closer to zero than the midpoint or farther from it.
+     *
+     * For example (hand-written):
+     *   x * y = (1 + 2^-12)^2 = 1 + 2^-11 + 2^-24 = 0x1.002001p0,
+     * which is the exact midpoint between Float 0x1.002000p0 (even) and
+     * 0x1.002002p0 (odd; remember 23 bit mantissa). Adding z = 2^-53 (half
+     * a Double ULP) puts the true sum strictly above the midpoint, so
+     * single rounding must round up to 0x1.002002p0, whereas naive Double
+     * addition rounds-to-even back to 0x1.002001p0 and then Float
+     * rounds-to-even down to 0x1.002000p0.
+     */
+    test(1.0002441f, 1.0002441f, 1.110223e-16f, 1.0004884f) // Hand-written case
+    test(-1.19209275e-7f, -0.50000006f, 1.0000001f, 1.0000001f)
+    test(-0.21875f, -1.9343408e25f, -2.0004885f, 4.2313704e24f)
+    test(-2.69e-43f, 3.1884852e38f, -4.2392126e-38f, -8.578598e-5f)
+    test(4.272461e-4f, 0.004149436f, 1.1754942e-38f, 1.7728304e-6f)
+
+    // Subnormal result
+    test(4.701941e-38f, -5.9604645e-8f, -1.4e-45f, -4.2e-45f)
+    test(0.9999999f, 1.1754945e-38f, -1.1754941e-38f, 2.8e-45f)
+    test(1.1754941e-38f, -1.19209275e-7f, 7.3466e-40f, 7.34659e-40f)
+    test(-5.960805e-8f, -1.1754942e-38f, 1.1754941e-38f, 1.1754942e-38f)
+
+    // Intermediate overflow
+    // x*y overflows Float, but x*y + z does not, or z is infinite.
+    test(2.5356188e38f, 2.0000002f, -1.7014116e38f, 3.3698266e38f)
+    test(1.0734232e19f, -3.6892996e19f, 1.4887353e38f, -2.4714445e38f)
+    test(-3.9999998f, -8.507221e37f, PosInf, PosInf)
+    test(1.7014118e38f, -3.9999998f, PosInf, PosInf)
+
+    // Overflow
+    test(17.999756f, -3.1903549e38f, 4.565776e9f, NegInf)
+    test(3.9999998f, -1.7014117e38f, 4.0f, NegInf)
+    test(1.7014118e38f, -5.1881473e18f, 6.073713e-5f, NegInf)
+    test(1.7014118e38f, 3.6317586e19f, -0.50000006f, PosInf)
+
+    // Finite x and y, but non-finite z
+    test(0.99609184f, 1.0f, PosInf, PosInf)
+    test(1.0000001f, -4193783.8f, NegInf, NegInf)
+    test(10.6767025f, 4.499999f, PosInf, PosInf)
+    test(0.035156123f, -7.9999995f, NegInf, NegInf)
+
+    // Special
+    test(-0.0f, 1.1754942e-38f, 0, 0)
+    test(-0.0f, 1.6777216e7f, -0.0f, -0.0f)
+    test(-0.0f, -0.42593068f, -1.22778056e-32f, -1.22778056e-32f)
+    test(6.389617e-5f, 8.00389f, -0.0f, 5.114179e-4f)
+    test(-0.48437485f, 3.4028235e38f, 0, -1.6482421e38f)
+    test(0.49999994f, 2.0f, -0.9999999f, 0)
+    test(-0.49999997f, 2.3509884e-38f, 1.1754942e-38f, 0)
+    test(-2.3509886e-38f, 0.50000006f, 1.1754944e-38f, -0.0f)
+    test(NegInf, -0.0f, 3.4028233e38f, NaN)
+    test(PosInf, 7.9999995f, NegInf, NaN)
+    test(-1.7014117e38f, PosInf, 6.1467226e-8f, NegInf)
+    test(2.251953f, 0, PosInf, PosInf)
+    test(9.5367255e-7f, -2.0f, NaN, NaN)
+
+    // Random
+    test(9.999998f, -4.5168367e-36f, 2.177252f, 2.177252f)
+    test(-1.1754945e-38f, -4.0f, -2.3509886e-38f, 2.3509893e-38f)
+    test(-0.25000003f, 7.9999995f, 0.12597704f, -1.8740231f)
+    test(-2.3509886e-38f, -7.7499385f, NaN, NaN)
+
+    // Issue https://github.com/golang/go/issues/61130 (exact cancellation)
+    test(-1.0f, 1.0f, 1.0f, 0.0f)
+    test(1.0f, 1.0f, -1.0f, 0.0f)
+
+    // Issue https://github.com/golang/go/issues/73757
+    test(JFloat.MIN_NORMAL, -JFloat.MIN_NORMAL, 0.0f, -0.0f)
+    test(-0.0f, 1.0f, 0.0f, 0.0f)
+    test(1.0f, -0.0f, 0.0f, 0.0f)
+  }
+
   @Test def cbrt(): Unit = linkTimeIf(moduleKind == WasmModule) {
     assumeFalse("TODO: Math.cbrt for WasmModule", true)
   } {
