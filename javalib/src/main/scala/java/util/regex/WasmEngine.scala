@@ -380,59 +380,61 @@ private[regex] object WasmEngine extends Engine {
   final class WasmRegExp(program: Program, global: Boolean, sticky: Boolean,
       unicodeIgnoreCase: Boolean) {
 
+    private val canOnlyMatchAtStart = program.instructions(0) == OpCaretAssertion
+    private val globalOrSticky = global || sticky
+
     var lastIndex: Int = 0
 
     def exec(input: String): WasmExecResult = {
       // https://tc39.es/ecma262/multipage/text-processing.html#sec-regexpbuiltinexec
 
-      // Step 1
-      val length = input.length()
-
       // Step 2
       var lastIndex = this.lastIndex
 
       // Step 7: If global is false and sticky is false, set lastIndex to 0.
-      if (!global && !sticky)
+      if (!globalOrSticky)
         lastIndex = 0
 
       val initCaptures = new Captures(program.capturesLength, program.totalStateSize)
 
       // Step 13
-      @inline @tailrec
-      def loop(): MatchResult = {
-        if (lastIndex > length) {
-          if (global || sticky)
-            lastIndex = 0
-          null
-        } else {
-          val r = coreAlgorithm(input, lastIndex, initCaptures, 0)
 
-          if (r == null) {
-            if (sticky) {
-              lastIndex = 0
-              null
-            } else {
-              lastIndex =
-                if (lastIndex == input.length()) lastIndex + 1
-                else input.offsetByCodePoints(lastIndex, 1)
-              loop()
-            }
+      val length = input.length()
+
+      val r = if (lastIndex > length) {
+        // Already failed
+        null
+      } else if (canOnlyMatchAtStart || sticky) {
+        // We only get one chance
+        val r = coreAlgorithm(input, lastIndex, initCaptures, 0)
+        if (r == null)
+          lastIndex = lastIndex + 1
+        r
+      } else {
+        // Loop until we find a match
+        @inline @tailrec
+        def loop(): MatchResult = {
+          val r = coreAlgorithm(input, lastIndex, initCaptures, 0)
+          if (r == null && lastIndex != length) {
+            lastIndex += charCountAt(input, lastIndex)
+            loop()
           } else {
             r
           }
         }
+        loop()
       }
 
-      val r = loop()
-
       if (r == null) {
+        if (globalOrSticky && lastIndex > length)
+          lastIndex = 0
         null
       } else {
         // Step 14
         val e = r.endIndex
 
         // Step 16
-        if (global || sticky)
+        if (globalOrSticky)
           this.lastIndex = e
 
         val captures = r.captures.toIndicesArray(program.capturesLength)
@@ -440,6 +442,22 @@ private[regex] object WasmEngine extends Engine {
         captures(1) = e
         new WasmExecResult(input, captures)
       }
+    }
+
+    def charCountAt(input: String, index: Int): Int = {
+      val isSupplementary = {
+        Character.isHighSurrogate(input.charAt(index)) && // unlikely
+        (index < input.length() - 1 && Character.isLowSurrogate(input.charAt(index + 1)))
+      }
+      if (isSupplementary) 2 else 1
+    }
+
+    def charCountBefore(input: String, index: Int): Int = {
+      val isSupplementary = {
+        Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
+        (index > 1 && Character.isHighSurrogate(input.charAt(index - 2)))
+      }
+      if (isSupplementary) 2 else 1
     }
 
     /** Does there exist a code point `x` in `cp`'s fold loop, other than `cp`, such that `f(x)`? */
@@ -558,26 +576,16 @@ private[regex] object WasmEngine extends Engine {
               }
 
             case OpForwardDotMatcher =>
-              if (index < inputLen) {
-                val isSupplementary = {
-                  Character.isHighSurrogate(input.charAt(index)) && // unlikely
-                  (index < inputLen - 1 && Character.isLowSurrogate(input.charAt(index + 1)))
-                }
-                loop(index + (if (isSupplementary) 2 else 1), captures, pc + 1)
-              } else {
+              if (index < inputLen)
+                loop(index + charCountAt(input, index), captures, pc + 1)
+              else
                 null
-              }
 
             case OpBackwardDotMatcher =>
-              if (index > 0) {
-                val isSupplementary = {
-                  Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
-                  (index > 1 && Character.isHighSurrogate(input.charAt(index - 2)))
-                }
-                loop(index - (if (isSupplementary) 2 else 1), captures, pc + 1)
-              } else {
+              if (index > 0)
+                loop(index - charCountBefore(input, index), captures, pc + 1)
+              else
                 null
-              }
 
             case OpForwardCodePointSetMatcher =>
               // https://262.ecma-international.org/15.0/index.html#sec-compileatom
