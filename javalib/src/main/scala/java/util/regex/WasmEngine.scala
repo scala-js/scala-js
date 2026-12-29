@@ -355,14 +355,6 @@ private[regex] object WasmEngine extends Engine {
     // scalastyle:on return
   }
 
-  private final class Configuration(
-      val index: Int,
-      val captures: Captures,
-      val pc: Int
-  )
-
-  private val FailedConfiguration = new Configuration(-1, null, -1)
-
   @inline
   private def indexPlusOneCodePoint(input: String, index: Int): Int = {
     if (Character.isHighSurrogate(input.charAt(index)) && // unlikely
@@ -468,6 +460,38 @@ private[regex] object WasmEngine extends Engine {
       val codePointSets: Array[CodePointSet]
   )
 
+  @inline
+  private final class ConfigurationStack {
+    private final val InitStackCapacity = 4
+
+    private var indices = new Array[Int](InitStackCapacity)
+    private var capturess = new Array[Captures](InitStackCapacity)
+    private var pcs = new Array[Int](InitStackCapacity)
+    private var size = 0
+
+    @inline def isEmpty: Boolean = size == 0
+
+    // This method is inline exactly twice
+    @inline def push(index: Int, captures: Captures, pc: Int): Unit = {
+      if (size == indices.length) {
+        val newCapacity = 2 * size
+        indices = Arrays.copyOf(indices, newCapacity)
+        capturess = Arrays.copyOf(capturess, newCapacity)
+        pcs = Arrays.copyOf(pcs, newCapacity)
+      }
+      indices(size) = index
+      capturess(size) = captures
+      pcs(size) = pc
+      size += 1
+    }
+
+    // This method is inlined exactly once
+    @inline def pop(): (Int, Captures, Int) = {
+      size -= 1
+      (indices(size), capturess(size), pcs(size))
+    }
+  }
+
   private def coreAlgorithm(program0: Program, input: String, startIndex: Int,
       startCaptures: Captures, startPC: Int): MatchResult = {
     // https://algorithm.tamnd.com/backtracking-regex-matching/
@@ -478,10 +502,7 @@ private[regex] object WasmEngine extends Engine {
 
     val inputLen = input.length()
 
-    val K = new java.util.ArrayList[Configuration](4)
-
-    @inline def push(index: Int, captures: Captures, pc: Int): Unit =
-      K.add(new Configuration(index, captures, pc))
+    val stack = new ConfigurationStack()
 
     @inline @tailrec
     def outerLoop(index: Int, captures: Captures, pc: Int): MatchResult = {
@@ -516,11 +537,11 @@ private[regex] object WasmEngine extends Engine {
             }
 
           case KindSplit =>
-            push(index, captures, opArg)
+            stack.push(index, captures, opArg)
             loop(index, captures, pc + 1)
 
           case KindSplitReverse =>
-            push(index, captures, pc + 1)
+            stack.push(index, captures, pc + 1)
             loop(index, captures, opArg)
 
           case KindSaveIndex =>
@@ -749,11 +770,11 @@ private[regex] object WasmEngine extends Engine {
 
       if (result != null) {
         result
-      } else if (K.isEmpty()) {
+      } else if (stack.isEmpty) {
         Failure
       } else {
-        val config = K.removeLastInternal()
-        outerLoop(config.index, config.captures, config.pc)
+        val (index, captures, pcs) = stack.pop()
+        outerLoop(index, captures, pcs)
       }
     }
 
