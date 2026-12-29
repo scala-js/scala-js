@@ -407,9 +407,6 @@ private[regex] object WasmEngine extends Engine {
   @inline private def makeWithArg(op: Int, arg: Boolean): Int =
     makeWithArg(op, boolToInt(arg))
 
-  @inline private def makeWithArgs(op: Int, arg1: Int, arg2: Int): Int =
-    op | (arg1 << 5) | (arg2 << (5 + 13))
-
   private final class ProgramBuilder(capturesLength: Int) {
     private var currentSize: Int = capturesLength
     private var totalSize: Int = capturesLength
@@ -444,9 +441,9 @@ private[regex] object WasmEngine extends Engine {
         if (codePointSets.isEmpty()) null
         else codePointSets.toArray(new Array[CodePointSet](codePointSets.size()))
 
-      // System.out.println(Arrays.toString(instructions))
-      // System.out.println(Arrays.toString(strings.asInstanceOf[Array[AnyRef]]))
-      // System.out.println(Arrays.toString(codePointSets.asInstanceOf[Array[AnyRef]]))
+      // System.out.println(Arrays.toString(instructionsArray))
+      // System.out.println(Arrays.toString(stringsArray.asInstanceOf[Array[AnyRef]]))
+      // System.out.println(Arrays.toString(codePointSetsArray.asInstanceOf[Array[AnyRef]]))
 
       new Program(capturesLength, totalSize, instructionsArray, stringsArray, codePointSetsArray)
     }
@@ -514,9 +511,6 @@ private[regex] object WasmEngine extends Engine {
         @inline def opArg: Int =
           instruction >>> 5
 
-        @inline def twoOpArgs: (Int, Int) =
-          ((instruction >>> 5) & ((1 << 13) - 1), instruction >>> (5 + 13))
-
         (opCode: @switch) match {
           case KindLiteralMatcher =>
             val literal = program0.strings(opArg)
@@ -553,31 +547,28 @@ private[regex] object WasmEngine extends Engine {
             loop(index, newCaptures, pc + 1)
 
           case KindErase =>
-            val (startIndex, count) = twoOpArgs
-            loop(index, captures.erase(startIndex, count), pc + 1)
+            loop(index, captures.erase(parenIndex = opArg, parenCount = program(pc + 1)), pc + 2)
 
           case KindJump =>
             loop(index, captures, opArg)
 
           case KindIncAndJumpIfLt =>
-            val (stateIndex, targetPC) = twoOpArgs
-            val testValue = program(pc + 1)
+            val stateIndex = opArg
             val newValue = captures.getState(stateIndex) + 1
             val newCaptures = captures.setState(stateIndex, newValue)
-            if (Integer.unsigned_<(newValue, testValue))
-              loop(index, newCaptures, targetPC)
+            if (Integer.unsigned_<(newValue, program(pc + 1)))
+              loop(index, newCaptures, program(pc + 2))
             else
-              loop(index, newCaptures, pc + 2)
+              loop(index, newCaptures, pc + 3)
 
           case KindIncAndJumpIfGe =>
-            val (stateIndex, targetPC) = twoOpArgs
-            val testValue = program(pc + 1)
+            val stateIndex = opArg
             val newValue = captures.getState(stateIndex) + 1
             val newCaptures = captures.setState(stateIndex, newValue)
-            if (Integer.unsigned_>=(newValue, testValue))
-              loop(index, newCaptures, targetPC)
+            if (Integer.unsigned_>=(newValue, program(pc + 1)))
+              loop(index, newCaptures, program(pc + 2))
             else
-              loop(index, newCaptures, pc + 2)
+              loop(index, newCaptures, pc + 3)
 
           case KindLoopMinMaxChecks =>
             val counterIndex = opArg
@@ -599,21 +590,21 @@ private[regex] object WasmEngine extends Engine {
             }
 
           case KindLoopMinMaxProgressChecks =>
-            val (counterIndex, progressIndex) = twoOpArgs
+            val counterIndex = opArg
             val counter = captures.getState(counterIndex) + 1
             val newCaptures = captures.setState(counterIndex, counter)
 
-            val min = program(pc + 1)
+            val min = program(pc + 2)
             if (Integer.unsigned_<(counter, min)) {
-              val targetPC = program(pc + 2)
+              val targetPC = program(pc + 3)
               loop(index, newCaptures, targetPC)
-            } else if (counter == min || index != newCaptures.getState(progressIndex)) {
-              val max = program(pc + 3)
+            } else if (counter == min || index != newCaptures.getState(program(pc + 1))) {
+              val max = program(pc + 4)
               if (Integer.unsigned_>=(counter, max)) {
-                val targetPC = program(pc + 4)
+                val targetPC = program(pc + 5)
                 loop(index, newCaptures, targetPC)
               } else {
-                loop(index, newCaptures, pc + 5)
+                loop(index, newCaptures, pc + 6)
               }
             } else {
               null
@@ -839,8 +830,10 @@ private[regex] object WasmEngine extends Engine {
       val startLabel = buffer.size()
 
       def emitErase(): Unit = {
-        if (parenCount != 0)
-          buffer.add(makeWithArgs(KindErase, parenIndex, parenCount))
+        if (parenCount != 0) {
+          buffer.add(makeWithArg(KindErase, parenIndex))
+          buffer.add(parenCount)
+        }
       }
 
       if (progressStateIndex >= 0)
@@ -856,8 +849,9 @@ private[regex] object WasmEngine extends Engine {
         } else {
           emitErase()
           m.codegen(builder)
-          buffer.add(makeWithArgs(KindIncAndJumpIfLt, counterStateIndex, startLabel))
+          buffer.add(makeWithArg(KindIncAndJumpIfLt, counterStateIndex))
           buffer.add(min)
+          buffer.add(startLabel)
         }
       } else if (min == 1 && iterationDefinitelyNotEmpty) {
         // Common case for '+'
@@ -866,9 +860,10 @@ private[regex] object WasmEngine extends Engine {
         m.codegen(builder)
 
         if (max != MaxInfinity) {
-          val endLabel = buffer.size() + 2 + 1
-          buffer.add(makeWithArgs(KindIncAndJumpIfGe, counterStateIndex, endLabel))
+          buffer.add(makeWithArg(KindIncAndJumpIfGe, counterStateIndex))
           buffer.add(max)
+          val endLabel = buffer.size() + 1 + 1
+          buffer.add(endLabel)
         }
 
         if (greedy)
@@ -891,8 +886,9 @@ private[regex] object WasmEngine extends Engine {
         if (max == MaxInfinity) {
           buffer.add(makeWithArg(KindJump, startLabel))
         } else if (max > 1) {
-          buffer.add(makeWithArgs(KindIncAndJumpIfLt, counterStateIndex, startLabel))
+          buffer.add(makeWithArg(KindIncAndJumpIfLt, counterStateIndex))
           buffer.add(max)
+          buffer.add(startLabel)
         }
 
         val endLabel = buffer.size()
@@ -904,17 +900,16 @@ private[regex] object WasmEngine extends Engine {
         emitErase()
         m.codegen(builder)
 
-        val endLabel = buffer.size() + 5 + 1
-
         if (progressStateIndex < 0) {
           buffer.add(makeWithArg(KindLoopMinMaxChecks, counterStateIndex))
         } else {
-          buffer.add(
-              makeWithArgs(KindLoopMinMaxProgressChecks, counterStateIndex, progressStateIndex))
+          buffer.add(makeWithArg(KindLoopMinMaxProgressChecks, counterStateIndex))
+          buffer.add(progressStateIndex)
         }
         buffer.add(min)
         buffer.add(startLabel)
         buffer.add(max)
+        val endLabel = buffer.size() + 1 + 1
         buffer.add(endLabel)
 
         if (greedy)
