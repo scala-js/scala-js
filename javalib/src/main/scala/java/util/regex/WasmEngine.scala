@@ -489,29 +489,8 @@ private[regex] object WasmEngine extends Engine {
       // scalastyle:on return
     }
 
-    @inline
-    private def indexPlusOneCodePoint(input: String, index: Int): Int = {
-      if (Character.isHighSurrogate(input.charAt(index)) && // unlikely
-          index < input.length() - 1 && Character.isLowSurrogate(input.charAt(index + 1))) {
-        index + 2
-      } else {
-        index + 1
-      }
-    }
-
-    @inline
-    private def indexMinusOneCodePoint(input: String, index: Int): Int = {
-      if (Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
-          index > 1 && Character.isHighSurrogate(input.charAt(index - 2))) {
-        index - 2
-      } else {
-        index - 1
-      }
-    }
-
     private def coreAlgorithm(input: String, startIndex: Int,
         startCaptures: Captures, startPC: Int): MatchResult = {
-      // scalastyle:off return
 
       val program = this.program.instructions
 
@@ -579,16 +558,26 @@ private[regex] object WasmEngine extends Engine {
               }
 
             case OpForwardDotMatcher =>
-              if (index < inputLen)
-                loop(indexPlusOneCodePoint(input, index), captures, pc + 1)
-              else
+              if (index < inputLen) {
+                val isSupplementary = {
+                  Character.isHighSurrogate(input.charAt(index)) && // unlikely
+                  (index < inputLen - 1 && Character.isLowSurrogate(input.charAt(index + 1)))
+                }
+                loop(index + (if (isSupplementary) 2 else 1), captures, pc + 1)
+              } else {
                 null
+              }
 
             case OpBackwardDotMatcher =>
-              if (index > 0)
-                loop(indexMinusOneCodePoint(input, index), captures, pc + 1)
-              else
+              if (index > 0) {
+                val isSupplementary = {
+                  Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
+                  (index > 1 && Character.isHighSurrogate(input.charAt(index - 2)))
+                }
+                loop(index - (if (isSupplementary) 2 else 1), captures, pc + 1)
+              } else {
                 null
+              }
 
             case OpForwardCodePointSetMatcher =>
               // https://262.ecma-international.org/15.0/index.html#sec-compileatom
@@ -603,11 +592,10 @@ private[regex] object WasmEngine extends Engine {
                   set.contains(cp) ||
                   (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
                 }
-                if (found != invert) {
+                if (found != invert)
                   loop(index + Character.charCount(cp), captures, pc + 1)
-                } else {
+                else
                   null
-                }
               } else {
                 null
               }
@@ -623,11 +611,10 @@ private[regex] object WasmEngine extends Engine {
                   set.contains(cp) ||
                   (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
                 }
-                if (found != invert) {
+                if (found != invert)
                   loop(index - Character.charCount(cp), captures, pc + 1)
-                } else {
+                else
                   null
-                }
               } else {
                 null
               }
@@ -636,8 +623,8 @@ private[regex] object WasmEngine extends Engine {
               val arg = opArg
               val groupNumber = arg >>> 1
               val ref = captures.get(groupNumber)
-              if (ref._2 < 0) {
-                // That group was not matched (yet); match an empty string
+              if ((ref._1 | ref._2) < 0) {
+                // That group was not (fully) matched; match an empty string
                 loop(index, captures, pc + 1)
               } else {
                 val refStart = ref._1
@@ -834,7 +821,10 @@ private[regex] object WasmEngine extends Engine {
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit
   }
 
-  /** A literal matcher. */
+  /** A literal matcher.
+   *
+   *  The string must not be empty, and must not contain any lone surrogate.
+   */
   private final class LiteralMatcher(val literal: String) extends Matcher {
     def definitelyNotEmpty: Boolean = true
 
@@ -888,8 +878,8 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-runtime-semantics-repeatmatcher-abstract-operation]]
    */
-  private final class RepeatMatcher(val m: Matcher, val min: Int, val max: Int,
-      val greedy: Boolean, val parenIndex: Int, val parenCount: Int, val checkIndex: Int)
+  private final class RepeatMatcher(m: Matcher, min: Int, max: Int,
+      greedy: Boolean, parenIndex: Int, parenCount: Int)
       extends Matcher {
 
     import RepeatMatcher._
@@ -1020,7 +1010,7 @@ private[regex] object WasmEngine extends Engine {
    *  This is generated around greedy quantifier to implement the semantics of
    *  possessive quantifiers.
    */
-  private final class AtomicMatcher(val m: Matcher) extends Matcher {
+  private final class AtomicMatcher(m: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
@@ -1036,9 +1026,10 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
+  @inline // single call site
   private def makeRepeatMatcher(m: Matcher, min: Int, max: Int,
       greedy: Boolean, possessive: Boolean, parenIndex: Int, parenCount: Int): Matcher = {
-    val repeatMatcher = new RepeatMatcher(m, min, max, greedy, parenIndex, parenCount, -1)
+    val repeatMatcher = new RepeatMatcher(m, min, max, greedy, parenIndex, parenCount)
     if (possessive)
       new AtomicMatcher(repeatMatcher)
     else
@@ -1052,7 +1043,7 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchtwoalternatives]]
    */
-  private final class MatchAlternatives(val m1: Matcher, val m2: Matcher) extends Matcher {
+  private final class MatchAlternatives(m1: Matcher, m2: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m1.definitelyNotEmpty && m2.definitelyNotEmpty
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
@@ -1073,6 +1064,7 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
+  @inline // single call site
   private def makeAlternativesMatcher(alternatives: ArrayList[Matcher]): Matcher = {
     val size = alternatives.size()
     var result = alternatives.get(size - 1)
@@ -1235,7 +1227,10 @@ private[regex] object WasmEngine extends Engine {
         val baseNode = (dispatchChar: @switch) match {
           case '|' =>
             // Complete one alternative
-            alternatives.add(new MatchSequence(sequence))
+            val altenative =
+              if (sequence.size() == 1) sequence.get(0)
+              else new MatchSequence(sequence)
+            alternatives.add(altenative)
             sequence = new ArrayList[Matcher]()
             pIndex += 1
             null
@@ -1243,7 +1238,9 @@ private[regex] object WasmEngine extends Engine {
           case ')' =>
             // Complete the last alternative
             pIndex += 1 // go past the closing paren
-            val lastAlternative = new MatchSequence(sequence)
+            val lastAlternative =
+              if (sequence.size() == 1) sequence.get(0)
+              else new MatchSequence(sequence)
             if (alternatives.size() == 0) {
               return lastAlternative
             } else {
