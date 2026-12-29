@@ -87,7 +87,7 @@ private[regex] object WasmEngine extends Engine {
     val program: Program = {
       val builder = new ProgramBuilder(capturesLength)
       root.codegen(builder)
-      builder.instructions.add(KindMatch)
+      builder.instructions.add(OpMatch)
       builder.build()
     }
 
@@ -375,31 +375,31 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  private final val KindLiteralMatcher = 0
-  private final val KindBackwardLiteralMatcher = 1
-  private final val KindCheckMatcher = 2
-  private final val KindAtomicMatcher = 3
-  private final val KindCaretAssertion = 4
-  private final val KindDollarAssertion = 5
-  private final val KindWordBoundaryAssertion = 6
-  private final val KindBackReferenceMatcher = 7
-  private final val KindPositiveLookAroundMatcher = 8
-  private final val KindNegativeLookAroundMatcher = 9
-  private final val KindForwardDotMatcher = 10
-  private final val KindBackwardDotMatcher = 11
-  private final val KindForwardCharacterSetMatcher = 12
-  private final val KindBackwardCharacterSetMatcher = 13
-  private final val KindSplit = 14
-  private final val KindSplitReverse = 15
-  private final val KindSaveIndex = 16
-  private final val KindSetZero = 17
-  private final val KindErase = 18
-  private final val KindJump = 19
-  private final val KindIncAndJumpIfLt = 20
-  private final val KindIncAndJumpIfGe = 21
-  private final val KindLoopMinMaxChecks = 22
-  private final val KindLoopMinMaxProgressChecks = 23
-  private final val KindMatch = 24
+  private final val OpLiteralMatcher = 0
+  private final val OpBackwardLiteralMatcher = 1
+  private final val OpCheckMatcher = 2
+  private final val OpAtomicMatcher = 3
+  private final val OpCaretAssertion = 4
+  private final val OpDollarAssertion = 5
+  private final val OpWordBoundaryAssertion = 6
+  private final val OpBackReferenceMatcher = 7
+  private final val OpPositiveLookAroundMatcher = 8
+  private final val OpNegativeLookAroundMatcher = 9
+  private final val OpForwardDotMatcher = 10
+  private final val OpBackwardDotMatcher = 11
+  private final val OpForwardCharacterSetMatcher = 12
+  private final val OpBackwardCharacterSetMatcher = 13
+  private final val OpSplit = 14
+  private final val OpSplitReverse = 15
+  private final val OpSaveIndex = 16
+  private final val OpSetZero = 17
+  private final val OpErase = 18
+  private final val OpJump = 19
+  private final val OpIncAndJumpIfLt = 20
+  private final val OpIncAndJumpIfGe = 21
+  private final val OpLoopMinMaxChecks = 22
+  private final val OpLoopMinMaxProgressChecks = 23
+  private final val OpMatch = 24
 
   @inline private def makeWithArg(op: Int, arg: Int): Int =
     op | (arg << 5)
@@ -512,7 +512,7 @@ private[regex] object WasmEngine extends Engine {
           instruction >>> 5
 
         (opCode: @switch) match {
-          case KindLiteralMatcher =>
+          case OpLiteralMatcher =>
             val literal = program0.strings(opArg)
             val endIndex = index + literal.length()
             if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex)) {
@@ -521,7 +521,7 @@ private[regex] object WasmEngine extends Engine {
               null
             }
 
-          case KindBackwardLiteralMatcher =>
+          case OpBackwardLiteralMatcher =>
             val literal = program0.strings(opArg)
             val endIndex = index - literal.length()
             if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex)) {
@@ -530,29 +530,29 @@ private[regex] object WasmEngine extends Engine {
               null
             }
 
-          case KindSplit =>
+          case OpSplit =>
             stack.push(index, captures, opArg)
             loop(index, captures, pc + 1)
 
-          case KindSplitReverse =>
+          case OpSplitReverse =>
             stack.push(index, captures, pc + 1)
             loop(index, captures, opArg)
 
-          case KindSaveIndex =>
+          case OpSaveIndex =>
             val newCaptures = captures.setState(opArg, index)
             loop(index, newCaptures, pc + 1)
 
-          case KindSetZero =>
+          case OpSetZero =>
             val newCaptures = captures.setState(opArg, 0)
             loop(index, newCaptures, pc + 1)
 
-          case KindErase =>
+          case OpErase =>
             loop(index, captures.erase(parenIndex = opArg, parenCount = program(pc + 1)), pc + 2)
 
-          case KindJump =>
+          case OpJump =>
             loop(index, captures, opArg)
 
-          case KindIncAndJumpIfLt =>
+          case OpIncAndJumpIfLt =>
             val stateIndex = opArg
             val newValue = captures.getState(stateIndex) + 1
             val newCaptures = captures.setState(stateIndex, newValue)
@@ -561,7 +561,7 @@ private[regex] object WasmEngine extends Engine {
             else
               loop(index, newCaptures, pc + 3)
 
-          case KindIncAndJumpIfGe =>
+          case OpIncAndJumpIfGe =>
             val stateIndex = opArg
             val newValue = captures.getState(stateIndex) + 1
             val newCaptures = captures.setState(stateIndex, newValue)
@@ -570,7 +570,7 @@ private[regex] object WasmEngine extends Engine {
             else
               loop(index, newCaptures, pc + 3)
 
-          case KindLoopMinMaxChecks =>
+          case OpLoopMinMaxChecks =>
             val counterIndex = opArg
             val counter = captures.getState(counterIndex) + 1
             val newCaptures = captures.setState(counterIndex, counter)
@@ -589,7 +589,7 @@ private[regex] object WasmEngine extends Engine {
               }
             }
 
-          case KindLoopMinMaxProgressChecks =>
+          case OpLoopMinMaxProgressChecks =>
             val counterIndex = opArg
             val counter = captures.getState(counterIndex) + 1
             val newCaptures = captures.setState(counterIndex, counter)
@@ -610,14 +610,14 @@ private[regex] object WasmEngine extends Engine {
               null
             }
 
-          case KindCheckMatcher =>
+          case OpCheckMatcher =>
             if (index != captures.getState(opArg)) {
               loop(index, captures, pc + 1)
             } else {
               null
             }
 
-          case KindAtomicMatcher =>
+          case OpAtomicMatcher =>
             coreAlgorithm(program0, input, index, captures, pc + 1) match {
               case success: MatchState =>
                 loop(success.endIndex, success.captures, opArg)
@@ -625,21 +625,21 @@ private[regex] object WasmEngine extends Engine {
                 null
             }
 
-          case KindCaretAssertion =>
+          case OpCaretAssertion =>
             if (index == 0) {
               loop(index, captures, pc + 1)
             } else {
               null
             }
 
-          case KindDollarAssertion =>
+          case OpDollarAssertion =>
             if (index == inputLen) {
               loop(index, captures, pc + 1)
             } else {
               null
             }
 
-          case KindWordBoundaryAssertion =>
+          case OpWordBoundaryAssertion =>
             import WordBoundaryAssertion._
             val a = isWordChar(input, index - 1)
             val b = isWordChar(input, index)
@@ -651,7 +651,7 @@ private[regex] object WasmEngine extends Engine {
               null
             }
 
-          case KindBackReferenceMatcher =>
+          case OpBackReferenceMatcher =>
             val arg = opArg
             val groupNumber = arg >>> 2
             val ref = captures.get(groupNumber)
@@ -676,7 +676,7 @@ private[regex] object WasmEngine extends Engine {
               }
             }
 
-          case KindPositiveLookAroundMatcher =>
+          case OpPositiveLookAroundMatcher =>
             coreAlgorithm(program0, input, index, captures, pc + 1) match {
               case success: MatchState =>
                 loop(index, success.captures, opArg)
@@ -684,7 +684,7 @@ private[regex] object WasmEngine extends Engine {
                 null
             }
 
-          case KindNegativeLookAroundMatcher =>
+          case OpNegativeLookAroundMatcher =>
             coreAlgorithm(program0, input, index, captures, pc + 1) match {
               case success: MatchState =>
                 null
@@ -692,21 +692,21 @@ private[regex] object WasmEngine extends Engine {
                 loop(index, captures, opArg)
             }
 
-          case KindForwardDotMatcher =>
+          case OpForwardDotMatcher =>
             if (index < inputLen) {
               loop(indexPlusOneCodePoint(input, index), captures, pc + 1)
             } else {
               null
             }
 
-          case KindBackwardDotMatcher =>
+          case OpBackwardDotMatcher =>
             if (index > 0) {
               loop(indexMinusOneCodePoint(input, index), captures, pc + 1)
             } else {
               null
             }
 
-          case KindForwardCharacterSetMatcher =>
+          case OpForwardCharacterSetMatcher =>
             // https://262.ecma-international.org/15.0/index.html#sec-compileatom
 
             if (index < inputLen) {
@@ -729,7 +729,7 @@ private[regex] object WasmEngine extends Engine {
               null
             }
 
-          case KindBackwardCharacterSetMatcher =>
+          case OpBackwardCharacterSetMatcher =>
             // https://262.ecma-international.org/15.0/index.html#sec-compileatom
 
             if (index > 0) {
@@ -752,7 +752,7 @@ private[regex] object WasmEngine extends Engine {
               null
             }
 
-          case KindMatch =>
+          case OpMatch =>
             MatchState(index, captures)
         }
       }
@@ -825,19 +825,19 @@ private[regex] object WasmEngine extends Engine {
         else -1
 
       if (counterStateIndex >= 0)
-        buffer.add(makeWithArg(KindSetZero, counterStateIndex))
+        buffer.add(makeWithArg(OpSetZero, counterStateIndex))
 
       val startLabel = buffer.size()
 
       def emitErase(): Unit = {
         if (parenCount != 0) {
-          buffer.add(makeWithArg(KindErase, parenIndex))
+          buffer.add(makeWithArg(OpErase, parenIndex))
           buffer.add(parenCount)
         }
       }
 
       if (progressStateIndex >= 0)
-        buffer.add(makeWithArg(KindSaveIndex, progressStateIndex))
+        buffer.add(makeWithArg(OpSaveIndex, progressStateIndex))
 
       if (min == max) {
         // Exact number of repetitions; we won't need splitting at all
@@ -849,7 +849,7 @@ private[regex] object WasmEngine extends Engine {
         } else {
           emitErase()
           m.codegen(builder)
-          buffer.add(makeWithArg(KindIncAndJumpIfLt, counterStateIndex))
+          buffer.add(makeWithArg(OpIncAndJumpIfLt, counterStateIndex))
           buffer.add(min)
           buffer.add(startLabel)
         }
@@ -860,50 +860,50 @@ private[regex] object WasmEngine extends Engine {
         m.codegen(builder)
 
         if (max != MaxInfinity) {
-          buffer.add(makeWithArg(KindIncAndJumpIfGe, counterStateIndex))
+          buffer.add(makeWithArg(OpIncAndJumpIfGe, counterStateIndex))
           buffer.add(max)
           val endLabel = buffer.size() + 1 + 1
           buffer.add(endLabel)
         }
 
         if (greedy)
-          buffer.add(makeWithArg(KindSplitReverse, startLabel))
+          buffer.add(makeWithArg(OpSplitReverse, startLabel))
         else
-          buffer.add(makeWithArg(KindSplit, startLabel))
+          buffer.add(makeWithArg(OpSplit, startLabel))
       } else if (min == 0) {
         // Common case for '*' and '?'; maybe a non-zero maximum bound
 
         val initSplitIndex = buffer.size()
-        buffer.add(KindSplit) // we'll rewrite this later
+        buffer.add(OpSplit) // we'll rewrite this later
 
         if (max != 1)
           emitErase()
         m.codegen(builder)
 
         if (progressStateIndex >= 0)
-          buffer.add(makeWithArg(KindCheckMatcher, progressStateIndex))
+          buffer.add(makeWithArg(OpCheckMatcher, progressStateIndex))
 
         if (max == MaxInfinity) {
-          buffer.add(makeWithArg(KindJump, startLabel))
+          buffer.add(makeWithArg(OpJump, startLabel))
         } else if (max > 1) {
-          buffer.add(makeWithArg(KindIncAndJumpIfLt, counterStateIndex))
+          buffer.add(makeWithArg(OpIncAndJumpIfLt, counterStateIndex))
           buffer.add(max)
           buffer.add(startLabel)
         }
 
         val endLabel = buffer.size()
         if (greedy)
-          buffer.set(initSplitIndex, makeWithArg(KindSplit, endLabel))
+          buffer.set(initSplitIndex, makeWithArg(OpSplit, endLabel))
         else
-          buffer.set(initSplitIndex, makeWithArg(KindSplitReverse, endLabel))
+          buffer.set(initSplitIndex, makeWithArg(OpSplitReverse, endLabel))
       } else {
         emitErase()
         m.codegen(builder)
 
         if (progressStateIndex < 0) {
-          buffer.add(makeWithArg(KindLoopMinMaxChecks, counterStateIndex))
+          buffer.add(makeWithArg(OpLoopMinMaxChecks, counterStateIndex))
         } else {
-          buffer.add(makeWithArg(KindLoopMinMaxProgressChecks, counterStateIndex))
+          buffer.add(makeWithArg(OpLoopMinMaxProgressChecks, counterStateIndex))
           buffer.add(progressStateIndex)
         }
         buffer.add(min)
@@ -913,9 +913,9 @@ private[regex] object WasmEngine extends Engine {
         buffer.add(endLabel)
 
         if (greedy)
-          buffer.add(makeWithArg(KindSplitReverse, startLabel))
+          buffer.add(makeWithArg(OpSplitReverse, startLabel))
         else
-          buffer.add(makeWithArg(KindSplit, startLabel))
+          buffer.add(makeWithArg(OpSplit, startLabel))
       }
 
       if (progressStateIndex >= 0)
@@ -943,12 +943,12 @@ private[regex] object WasmEngine extends Engine {
       val buffer = builder.instructions
 
       val initInstrIndex = buffer.size()
-      buffer.add(KindAtomicMatcher) // rewritten later
+      buffer.add(OpAtomicMatcher) // rewritten later
 
       m.codegen(builder)
-      buffer.add(KindMatch)
+      buffer.add(OpMatch)
 
-      buffer.set(initInstrIndex, makeWithArg(KindAtomicMatcher, buffer.size()))
+      buffer.set(initInstrIndex, makeWithArg(OpAtomicMatcher, buffer.size()))
     }
   }
 
@@ -982,17 +982,17 @@ private[regex] object WasmEngine extends Engine {
       val buffer = builder.instructions
 
       val splitIndex = buffer.size()
-      buffer.add(KindSplit) // rewritten later
+      buffer.add(OpSplit) // rewritten later
 
       m1.codegen(builder)
       val jumpIndex = buffer.size()
-      buffer.add(KindJump) // rewritten later
+      buffer.add(OpJump) // rewritten later
 
-      buffer.set(splitIndex, makeWithArg(KindSplit, buffer.size()))
+      buffer.set(splitIndex, makeWithArg(OpSplit, buffer.size()))
 
       m2.codegen(builder)
 
-      buffer.set(jumpIndex, makeWithArg(KindJump, buffer.size()))
+      buffer.set(jumpIndex, makeWithArg(OpJump, buffer.size()))
     }
   }
 
@@ -1049,7 +1049,7 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = false
 
     def codegen(builder: ProgramBuilder): Unit =
-      builder.instructions.add(KindCaretAssertion)
+      builder.instructions.add(OpCaretAssertion)
   }
 
   /** `$` assertion.
@@ -1060,7 +1060,7 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = false
 
     def codegen(builder: ProgramBuilder): Unit =
-      builder.instructions.add(KindDollarAssertion)
+      builder.instructions.add(OpDollarAssertion)
   }
 
   /** `\b` or `\B` assertion, assuming the 'i' flag was not used.
@@ -1071,7 +1071,7 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = false
 
     def codegen(builder: ProgramBuilder): Unit =
-      builder.instructions.add(makeWithArg(KindWordBoundaryAssertion, negated))
+      builder.instructions.add(makeWithArg(OpWordBoundaryAssertion, negated))
   }
 
   private object WordBoundaryAssertion {
@@ -1097,12 +1097,12 @@ private[regex] object WasmEngine extends Engine {
       val buffer = builder.instructions
 
       val initInstrIndex = buffer.size()
-      buffer.add(KindPositiveLookAroundMatcher) // rewritten later
+      buffer.add(OpPositiveLookAroundMatcher) // rewritten later
 
       m.codegen(builder)
-      buffer.add(KindMatch)
+      buffer.add(OpMatch)
 
-      buffer.set(initInstrIndex, makeWithArg(KindPositiveLookAroundMatcher, buffer.size()))
+      buffer.set(initInstrIndex, makeWithArg(OpPositiveLookAroundMatcher, buffer.size()))
     }
   }
 
@@ -1117,12 +1117,12 @@ private[regex] object WasmEngine extends Engine {
       val buffer = builder.instructions
 
       val initInstrIndex = buffer.size()
-      buffer.add(KindNegativeLookAroundMatcher) // rewritten later
+      buffer.add(OpNegativeLookAroundMatcher) // rewritten later
 
       m.codegen(builder)
-      buffer.add(KindMatch)
+      buffer.add(OpMatch)
 
-      buffer.set(initInstrIndex, makeWithArg(KindNegativeLookAroundMatcher, buffer.size()))
+      buffer.set(initInstrIndex, makeWithArg(OpNegativeLookAroundMatcher, buffer.size()))
     }
   }
 
@@ -1135,7 +1135,7 @@ private[regex] object WasmEngine extends Engine {
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
 
-      buffer.add(makeWithArg(KindLiteralMatcher, builder.strings.size()))
+      buffer.add(makeWithArg(OpLiteralMatcher, builder.strings.size()))
       builder.strings.add(literal)
     }
   }
@@ -1147,7 +1147,7 @@ private[regex] object WasmEngine extends Engine {
     def codegen(builder: ProgramBuilder): Unit = {
       val buffer = builder.instructions
 
-      buffer.add(makeWithArg(KindBackwardLiteralMatcher, builder.strings.size()))
+      buffer.add(makeWithArg(OpBackwardLiteralMatcher, builder.strings.size()))
       builder.strings.add(literal)
     }
   }
@@ -1160,7 +1160,7 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = true
 
     def codegen(builder: ProgramBuilder): Unit =
-      builder.instructions.add(KindForwardDotMatcher)
+      builder.instructions.add(OpForwardDotMatcher)
   }
 
   /** Backward `.` matcher, which matches any single code point.
@@ -1171,7 +1171,7 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = true
 
     def codegen(builder: ProgramBuilder): Unit =
-      builder.instructions.add(KindBackwardDotMatcher)
+      builder.instructions.add(OpBackwardDotMatcher)
   }
 
   /** Forward Matcher for a `CodePointSet`.
@@ -1188,7 +1188,7 @@ private[regex] object WasmEngine extends Engine {
       import builder._
 
       val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
-      instructions.add(makeWithArg(KindForwardCharacterSetMatcher, arg))
+      instructions.add(makeWithArg(OpForwardCharacterSetMatcher, arg))
       codePointSets.add(set)
     }
   }
@@ -1207,7 +1207,7 @@ private[regex] object WasmEngine extends Engine {
       import builder._
 
       val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
-      instructions.add(makeWithArg(KindBackwardCharacterSetMatcher, arg))
+      instructions.add(makeWithArg(OpBackwardCharacterSetMatcher, arg))
       codePointSets.add(set)
     }
   }
@@ -1235,9 +1235,9 @@ private[regex] object WasmEngine extends Engine {
         if (forward) (number * 2, number * 2 + 1)
         else (number * 2 + 1, number * 2)
 
-      buffer.add(makeWithArg(KindSaveIndex, startIndex))
+      buffer.add(makeWithArg(OpSaveIndex, startIndex))
       m.codegen(builder)
-      buffer.add(makeWithArg(KindSaveIndex, endIndex))
+      buffer.add(makeWithArg(OpSaveIndex, endIndex))
     }
   }
 
@@ -1263,7 +1263,7 @@ private[regex] object WasmEngine extends Engine {
       val buffer = builder.instructions
 
       val arg = boolToInt(forward) | (boolToInt(unicodeIgnoreCase) << 1) | (groupNumber << 2)
-      buffer.add(makeWithArg(KindBackReferenceMatcher, arg))
+      buffer.add(makeWithArg(OpBackReferenceMatcher, arg))
     }
   }
 
