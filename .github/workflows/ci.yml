@@ -9,8 +9,7 @@ on:
   pull_request:
     branches: [ main ]
   schedule:
-    # This is the 1.x series: run nightly from Sunday to Friday
-    - cron: '17 1 * * 0-5'
+    - cron: '17 1 * * 0-5'  # nightly from Sunday to Friday
   workflow_dispatch:
     inputs:
       matrix:
