@@ -1482,18 +1482,12 @@ private[regex] object WasmEngine extends Engine {
     }
 
     private def parseUnicodePropertyWithBraces(): CodePointSet = {
-      LinkingInfo.linkTimeIf(LinkingInfo.esVersion >= LinkingInfo.ESVersion.ES2018) {
-        pIndex += 1 // '{'
-        val startIndex = pIndex
-        while (pattern.charAt(pIndex) != '}')
-          pIndex += 1
-        pIndex += 1 // '}'
-        CodePointSet.getProperty(pattern.substring(startIndex, pIndex - 1))
-      } {
-        // Don't link the giant tables in UnicodeProperties if we cannot use them
-        throw new AssertionError(
-            "PatternCompiler should have rejected Unicode properties")
-      }
+      pIndex += 1 // '{'
+      val startIndex = pIndex
+      while (pattern.charAt(pIndex) != '}')
+        pIndex += 1
+      pIndex += 1 // '}'
+      CodePointSet.getProperty(pattern.substring(startIndex, pIndex - 1))
     }
   }
 }
