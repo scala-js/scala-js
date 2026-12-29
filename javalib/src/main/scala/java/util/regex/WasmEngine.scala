@@ -240,71 +240,6 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** Corresponds to a `js.RegExp`. */
-  final class WasmRegExp(program: Program, global: Boolean, sticky: Boolean) {
-    var lastIndex: Int = 0
-
-    def exec(input: String): WasmExecResult = {
-      // https://tc39.es/ecma262/multipage/text-processing.html#sec-regexpbuiltinexec
-
-      // Step 1
-      val length = input.length()
-
-      // Step 2
-      var lastIndex = this.lastIndex
-
-      // Step 7: If global is false and sticky is false, set lastIndex to 0.
-      if (!global && !sticky)
-        lastIndex = 0
-
-      val initCaptures = new Captures(program.capturesLength, program.totalStateSize)
-
-      // Step 13
-      @inline @tailrec
-      def loop(): MatchResult = {
-        if (lastIndex > length) {
-          if (global || sticky)
-            lastIndex = 0
-          null
-        } else {
-          val r = coreAlgorithm(program, input, lastIndex, initCaptures, 0)
-
-          if (r == null) {
-            if (sticky) {
-              lastIndex = 0
-              null
-            } else {
-              lastIndex =
-                if (lastIndex == input.length()) lastIndex + 1
-                else input.offsetByCodePoints(lastIndex, 1)
-              loop()
-            }
-          } else {
-            r
-          }
-        }
-      }
-
-      val r = loop()
-
-      if (r == null) {
-        null
-      } else {
-        // Step 14
-        val e = r.endIndex
-
-        // Step 16
-        if (global || sticky)
-          this.lastIndex = e
-
-        val captures = r.captures.toIndicesArray(program.capturesLength)
-        captures(0) = lastIndex
-        captures(1) = e
-        new WasmExecResult(input, captures)
-      }
-    }
-  }
-
   /** Sucessful result of a matching operation.
    *
    *  - `endIndex` is the `Char` offset into the input string after the last
@@ -319,40 +254,6 @@ private[regex] object WasmEngine extends Engine {
    *  match.
    */
   private final class MatchResult(val endIndex: Int, val captures: Captures)
-
-  /** Does there exist a code point `x` in `cp`'s fold loop, other than `cp`, such that `f(x)`? */
-  @inline
-  private def existsInSimpleFoldLoopOf(cp: Int, f: IntPredicate): Boolean = {
-    // scalastyle:off return
-    var next = simpleCaseFoldLoop(cp)
-    while (next != cp) {
-      if (f.test(next))
-        return true
-      next = simpleCaseFoldLoop(next)
-    }
-    false
-    // scalastyle:on return
-  }
-
-  @inline
-  private def indexPlusOneCodePoint(input: String, index: Int): Int = {
-    if (Character.isHighSurrogate(input.charAt(index)) && // unlikely
-        index < input.length() - 1 && Character.isLowSurrogate(input.charAt(index + 1))) {
-      index + 2
-    } else {
-      index + 1
-    }
-  }
-
-  @inline
-  private def indexMinusOneCodePoint(input: String, index: Int): Int = {
-    if (Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
-        index > 1 && Character.isHighSurrogate(input.charAt(index - 2))) {
-      index - 2
-    } else {
-      index - 1
-    }
-  }
 
   private final val OpForwardLiteralMatcher = 0
   private final val OpBackwardLiteralMatcher = 1
@@ -473,283 +374,388 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  private def coreAlgorithm(program0: Program, input: String, startIndex: Int,
-      startCaptures: Captures, startPC: Int): MatchResult = {
-    // scalastyle:off return
+  /** Corresponds to a `js.RegExp`. */
+  final class WasmRegExp(program: Program, global: Boolean, sticky: Boolean) {
+    var lastIndex: Int = 0
 
-    val program = program0.instructions
+    def exec(input: String): WasmExecResult = {
+      // https://tc39.es/ecma262/multipage/text-processing.html#sec-regexpbuiltinexec
 
-    val inputLen = input.length()
+      // Step 1
+      val length = input.length()
 
-    val stack = new ConfigurationStack()
+      // Step 2
+      var lastIndex = this.lastIndex
 
-    @inline @tailrec
-    def outerLoop(index: Int, captures: Captures, pc: Int): MatchResult = {
+      // Step 7: If global is false and sticky is false, set lastIndex to 0.
+      if (!global && !sticky)
+        lastIndex = 0
+
+      val initCaptures = new Captures(program.capturesLength, program.totalStateSize)
+
+      // Step 13
       @inline @tailrec
-      def loop(index: Int, captures: Captures, pc: Int): MatchResult = {
-        val instruction = program(pc)
-        val opCode = instruction & 31
+      def loop(): MatchResult = {
+        if (lastIndex > length) {
+          if (global || sticky)
+            lastIndex = 0
+          null
+        } else {
+          val r = coreAlgorithm(input, lastIndex, initCaptures, 0)
 
-        @inline def opArg: Int =
-          instruction >>> 5
-
-        (opCode: @switch) match {
-          case OpForwardLiteralMatcher =>
-            val literal = program0.strings(opArg)
-            val endIndex = index + literal.length()
-            if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex))
-              loop(endIndex, captures, pc + 1)
-            else
+          if (r == null) {
+            if (sticky) {
+              lastIndex = 0
               null
-
-          case OpBackwardLiteralMatcher =>
-            val literal = program0.strings(opArg)
-            val endIndex = index - literal.length()
-            if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex))
-              loop(endIndex, captures, pc + 1)
-            else
-              null
-
-          case OpForwardDotMatcher =>
-            if (index < inputLen)
-              loop(indexPlusOneCodePoint(input, index), captures, pc + 1)
-            else
-              null
-
-          case OpBackwardDotMatcher =>
-            if (index > 0)
-              loop(indexMinusOneCodePoint(input, index), captures, pc + 1)
-            else
-              null
-
-          case OpForwardCodePointSetMatcher =>
-            // https://262.ecma-international.org/15.0/index.html#sec-compileatom
-
-            if (index < inputLen) {
-              val arg = opArg
-              val invert = (arg & 1) != 0
-              val unicodeIgnoreCase = (arg & 2) != 0
-              val set = program0.codePointSets(arg >>> 2)
-
-              val cp = input.codePointAt(index)
-              val found = {
-                set.contains(cp) ||
-                (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
-              }
-              if (found != invert) {
-                loop(index + Character.charCount(cp), captures, pc + 1)
-              } else {
-                null
-              }
             } else {
-              null
+              lastIndex =
+                if (lastIndex == input.length()) lastIndex + 1
+                else input.offsetByCodePoints(lastIndex, 1)
+              loop()
             }
-
-          case OpBackwardCodePointSetMatcher =>
-            if (index > 0) {
-              val arg = opArg
-              val invert = (arg & 1) != 0
-              val unicodeIgnoreCase = (arg & 2) != 0
-              val set = program0.codePointSets(arg >>> 2)
-
-              val cp = input.codePointBefore(index)
-              val found = {
-                set.contains(cp) ||
-                (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
-              }
-              if (found != invert) {
-                loop(index - Character.charCount(cp), captures, pc + 1)
-              } else {
-                null
-              }
-            } else {
-              null
-            }
-
-          case OpBackReferenceMatcher =>
-            val arg = opArg
-            val groupNumber = arg >>> 2
-            val ref = captures.get(groupNumber)
-            if (ref._1 < 0) {
-              // That group was not matched; match an empty string
-              loop(index, captures, pc + 1)
-            } else {
-              val refStart = ref._1
-              val refLen = ref._2 - refStart
-
-              val forward = (arg & 1) != 0
-              val unicodeIgnoreCase = (arg & 2) != 0
-
-              val endIndex = if (forward) index + refLen else index - refLen
-              val lookAt = if (forward) index else endIndex
-
-              // regionMatches returns false on out-of-bounds
-              if (input.regionMatches(unicodeIgnoreCase, lookAt, input, refStart, refLen)) {
-                loop(endIndex, captures, pc + 1)
-              } else {
-                null
-              }
-            }
-
-          case OpCaretAssertion =>
-            if (index == 0)
-              loop(index, captures, pc + 1)
-            else
-              null
-
-          case OpDollarAssertion =>
-            if (index == inputLen)
-              loop(index, captures, pc + 1)
-            else
-              null
-
-          case OpPosWordBoundaryAssertion | OpNegWordBoundaryAssertion =>
-            def isWordChar(e: Int): Boolean = {
-              if (e < 0 || e >= inputLen) {
-                false
-              } else {
-                // https://262.ecma-international.org/15.0/index.html#ASCII-word-characters
-                // Since only ASCII chars can match, we can use charAt instead of codePointAt
-                val c = input.charAt(e).toInt
-                val lc = c | 0x20
-                (lc >= 'a' && lc <= 'z') || (c >= '0' && c <= '9') || (c == '_')
-              }
-            }
-
-            val a = isWordChar(index - 1)
-            val b = isWordChar(index)
-            val isBoundary = a != b
-            val negated = opCode == OpNegWordBoundaryAssertion
-            if (isBoundary != negated)
-              loop(index, captures, pc + 1)
-            else
-              null
-
-          case OpPositiveLookAroundMatcher =>
-            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
-            if (r != null)
-              loop(index, r.captures, opArg)
-            else
-              null
-
-          case OpNegativeLookAroundMatcher =>
-            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
-            if (r == null)
-              loop(index, captures, opArg)
-            else
-              null
-
-          case OpAtomicMatcher =>
-            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
-            if (r != null)
-              loop(r.endIndex, r.captures, opArg)
-            else
-              null
-
-          case OpSaveIndex =>
-            val newCaptures = captures.setState(opArg, index)
-            loop(index, newCaptures, pc + 1)
-
-          case OpSetZero =>
-            val newCaptures = captures.setState(opArg, 0)
-            loop(index, newCaptures, pc + 1)
-
-          case OpErase =>
-            loop(index, captures.erase(parenIndex = opArg, parenCount = program(pc + 1)), pc + 2)
-
-          case OpJump =>
-            loop(index, captures, opArg)
-
-          case OpSplitNextFirst =>
-            stack.push(index, captures, opArg)
-            loop(index, captures, pc + 1)
-
-          case OpSplitTargetFirst =>
-            stack.push(index, captures, pc + 1)
-            loop(index, captures, opArg)
-
-          case OpIncAndJumpIfLt =>
-            val stateIndex = opArg
-            val newValue = captures.getState(stateIndex) + 1
-            val newCaptures = captures.setState(stateIndex, newValue)
-            if (Integer.unsigned_<(newValue, program(pc + 1)))
-              loop(index, newCaptures, program(pc + 2))
-            else
-              loop(index, newCaptures, pc + 3)
-
-          case OpIncAndJumpIfGe =>
-            val stateIndex = opArg
-            val newValue = captures.getState(stateIndex) + 1
-            val newCaptures = captures.setState(stateIndex, newValue)
-            if (Integer.unsigned_>=(newValue, program(pc + 1)))
-              loop(index, newCaptures, program(pc + 2))
-            else
-              loop(index, newCaptures, pc + 3)
-
-          case OpLoopProgressCheck =>
-            if (index != captures.getState(opArg))
-              loop(index, captures, pc + 1)
-            else
-              null
-
-          case OpLoopMinMaxChecks =>
-            val counterIndex = opArg
-            val counter = captures.getState(counterIndex) + 1
-            val newCaptures = captures.setState(counterIndex, counter)
-
-            val min = program(pc + 1)
-            if (Integer.unsigned_<(counter, min)) {
-              val targetPC = program(pc + 2)
-              loop(index, newCaptures, targetPC)
-            } else {
-              val max = program(pc + 3)
-              if (Integer.unsigned_>=(counter, max)) {
-                val targetPC = program(pc + 4)
-                loop(index, newCaptures, targetPC)
-              } else {
-                loop(index, newCaptures, pc + 5)
-              }
-            }
-
-          case OpLoopMinMaxProgressChecks =>
-            val counterIndex = opArg
-            val counter = captures.getState(counterIndex) + 1
-            val newCaptures = captures.setState(counterIndex, counter)
-
-            val min = program(pc + 2)
-            if (Integer.unsigned_<(counter, min)) {
-              val targetPC = program(pc + 3)
-              loop(index, newCaptures, targetPC)
-            } else if (counter == min || index != newCaptures.getState(program(pc + 1))) {
-              val max = program(pc + 4)
-              if (Integer.unsigned_>=(counter, max)) {
-                val targetPC = program(pc + 5)
-                loop(index, newCaptures, targetPC)
-              } else {
-                loop(index, newCaptures, pc + 6)
-              }
-            } else {
-              null
-            }
-
-          case OpMatch =>
-            new MatchResult(index, captures)
+          } else {
+            r
+          }
         }
       }
 
-      val result = loop(index, captures, pc)
+      val r = loop()
 
-      if (result != null) {
-        result
-      } else if (stack.isEmpty) {
+      if (r == null) {
         null
       } else {
-        val (index, captures, pcs) = stack.pop()
-        outerLoop(index, captures, pcs)
+        // Step 14
+        val e = r.endIndex
+
+        // Step 16
+        if (global || sticky)
+          this.lastIndex = e
+
+        val captures = r.captures.toIndicesArray(program.capturesLength)
+        captures(0) = lastIndex
+        captures(1) = e
+        new WasmExecResult(input, captures)
       }
     }
 
-    outerLoop(startIndex, startCaptures, startPC)
+    /** Does there exist a code point `x` in `cp`'s fold loop, other than `cp`, such that `f(x)`? */
+    @inline
+    private def existsInSimpleFoldLoopOf(cp: Int, f: IntPredicate): Boolean = {
+      // scalastyle:off return
+      var next = simpleCaseFoldLoop(cp)
+      while (next != cp) {
+        if (f.test(next))
+          return true
+        next = simpleCaseFoldLoop(next)
+      }
+      false
+      // scalastyle:on return
+    }
+
+    @inline
+    private def indexPlusOneCodePoint(input: String, index: Int): Int = {
+      if (Character.isHighSurrogate(input.charAt(index)) && // unlikely
+          index < input.length() - 1 && Character.isLowSurrogate(input.charAt(index + 1))) {
+        index + 2
+      } else {
+        index + 1
+      }
+    }
+
+    @inline
+    private def indexMinusOneCodePoint(input: String, index: Int): Int = {
+      if (Character.isLowSurrogate(input.charAt(index - 1)) && // unlikely
+          index > 1 && Character.isHighSurrogate(input.charAt(index - 2))) {
+        index - 2
+      } else {
+        index - 1
+      }
+    }
+
+    private def isCodePointBoundary(input: String, index: Int): Boolean = {
+      index == 0 ||
+      index == input.length() ||
+      !Character.isSurrogatePair(input.charAt(index - 1), input.charAt(index))
+    }
+
+    private def coreAlgorithm(input: String, startIndex: Int,
+        startCaptures: Captures, startPC: Int): MatchResult = {
+      // scalastyle:off return
+
+      val program = this.program.instructions
+
+      val inputLen = input.length()
+
+      val stack = new ConfigurationStack()
+
+      @inline @tailrec
+      def outerLoop(index: Int, captures: Captures, pc: Int): MatchResult = {
+        @inline @tailrec
+        def loop(index: Int, captures: Captures, pc: Int): MatchResult = {
+          val instruction = program(pc)
+          val opCode = instruction & 31
+
+          @inline def opArg: Int =
+            instruction >>> 5
+
+          (opCode: @switch) match {
+            case OpForwardLiteralMatcher =>
+              val literal = this.program.strings(opArg)
+              val endIndex = index + literal.length()
+              if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex))
+                loop(endIndex, captures, pc + 1)
+              else
+                null
+
+            case OpBackwardLiteralMatcher =>
+              val literal = this.program.strings(opArg)
+              val endIndex = index - literal.length()
+              if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex))
+                loop(endIndex, captures, pc + 1)
+              else
+                null
+
+            case OpForwardDotMatcher =>
+              if (index < inputLen)
+                loop(indexPlusOneCodePoint(input, index), captures, pc + 1)
+              else
+                null
+
+            case OpBackwardDotMatcher =>
+              if (index > 0)
+                loop(indexMinusOneCodePoint(input, index), captures, pc + 1)
+              else
+                null
+
+            case OpForwardCodePointSetMatcher =>
+              // https://262.ecma-international.org/15.0/index.html#sec-compileatom
+
+              if (index < inputLen) {
+                val arg = opArg
+                val invert = (arg & 1) != 0
+                val unicodeIgnoreCase = (arg & 2) != 0
+                val set = this.program.codePointSets(arg >>> 2)
+
+                val cp = input.codePointAt(index)
+                val found = {
+                  set.contains(cp) ||
+                  (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
+                }
+                if (found != invert) {
+                  loop(index + Character.charCount(cp), captures, pc + 1)
+                } else {
+                  null
+                }
+              } else {
+                null
+              }
+
+            case OpBackwardCodePointSetMatcher =>
+              if (index > 0) {
+                val arg = opArg
+                val invert = (arg & 1) != 0
+                val unicodeIgnoreCase = (arg & 2) != 0
+                val set = this.program.codePointSets(arg >>> 2)
+
+                val cp = input.codePointBefore(index)
+                val found = {
+                  set.contains(cp) ||
+                  (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
+                }
+                if (found != invert) {
+                  loop(index - Character.charCount(cp), captures, pc + 1)
+                } else {
+                  null
+                }
+              } else {
+                null
+              }
+
+            case OpBackReferenceMatcher =>
+              val arg = opArg
+              val groupNumber = arg >>> 2
+              val ref = captures.get(groupNumber)
+              if (ref._1 < 0) {
+                // That group was not matched; match an empty string
+                loop(index, captures, pc + 1)
+              } else {
+                val refStart = ref._1
+                val refLen = ref._2 - refStart
+
+                val forward = (arg & 1) != 0
+                val unicodeIgnoreCase = (arg & 2) != 0
+
+                val endIndex = if (forward) index + refLen else index - refLen
+                val lookAt = if (forward) index else endIndex
+
+                // regionMatches returns false on out-of-bounds
+                if (input.regionMatches(unicodeIgnoreCase, lookAt, input, refStart, refLen)) {
+                  loop(endIndex, captures, pc + 1)
+                } else {
+                  null
+                }
+              }
+
+            case OpCaretAssertion =>
+              if (index == 0)
+                loop(index, captures, pc + 1)
+              else
+                null
+
+            case OpDollarAssertion =>
+              if (index == inputLen)
+                loop(index, captures, pc + 1)
+              else
+                null
+
+            case OpPosWordBoundaryAssertion | OpNegWordBoundaryAssertion =>
+              def isWordChar(e: Int): Boolean = {
+                if (e < 0 || e >= inputLen) {
+                  false
+                } else {
+                  // https://262.ecma-international.org/15.0/index.html#ASCII-word-characters
+                  // Since only ASCII chars can match, we can use charAt instead of codePointAt
+                  val c = input.charAt(e).toInt
+                  val lc = c | 0x20
+                  (lc >= 'a' && lc <= 'z') || (c >= '0' && c <= '9') || (c == '_')
+                }
+              }
+
+              val a = isWordChar(index - 1)
+              val b = isWordChar(index)
+              val isBoundary = a != b
+              val negated = opCode == OpNegWordBoundaryAssertion
+              if (isBoundary != negated)
+                loop(index, captures, pc + 1)
+              else
+                null
+
+            case OpPositiveLookAroundMatcher =>
+              val r = coreAlgorithm(input, index, captures, pc + 1)
+              if (r != null)
+                loop(index, r.captures, opArg)
+              else
+                null
+
+            case OpNegativeLookAroundMatcher =>
+              val r = coreAlgorithm(input, index, captures, pc + 1)
+              if (r == null)
+                loop(index, captures, opArg)
+              else
+                null
+
+            case OpAtomicMatcher =>
+              val r = coreAlgorithm(input, index, captures, pc + 1)
+              if (r != null)
+                loop(r.endIndex, r.captures, opArg)
+              else
+                null
+
+            case OpSaveIndex =>
+              val newCaptures = captures.setState(opArg, index)
+              loop(index, newCaptures, pc + 1)
+
+            case OpSetZero =>
+              val newCaptures = captures.setState(opArg, 0)
+              loop(index, newCaptures, pc + 1)
+
+            case OpErase =>
+              loop(index, captures.erase(parenIndex = opArg, parenCount = program(pc + 1)), pc + 2)
+
+            case OpJump =>
+              loop(index, captures, opArg)
+
+            case OpSplitNextFirst =>
+              stack.push(index, captures, opArg)
+              loop(index, captures, pc + 1)
+
+            case OpSplitTargetFirst =>
+              stack.push(index, captures, pc + 1)
+              loop(index, captures, opArg)
+
+            case OpIncAndJumpIfLt =>
+              val stateIndex = opArg
+              val newValue = captures.getState(stateIndex) + 1
+              val newCaptures = captures.setState(stateIndex, newValue)
+              if (Integer.unsigned_<(newValue, program(pc + 1)))
+                loop(index, newCaptures, program(pc + 2))
+              else
+                loop(index, newCaptures, pc + 3)
+
+            case OpIncAndJumpIfGe =>
+              val stateIndex = opArg
+              val newValue = captures.getState(stateIndex) + 1
+              val newCaptures = captures.setState(stateIndex, newValue)
+              if (Integer.unsigned_>=(newValue, program(pc + 1)))
+                loop(index, newCaptures, program(pc + 2))
+              else
+                loop(index, newCaptures, pc + 3)
+
+            case OpLoopProgressCheck =>
+              if (index != captures.getState(opArg))
+                loop(index, captures, pc + 1)
+              else
+                null
+
+            case OpLoopMinMaxChecks =>
+              val counterIndex = opArg
+              val counter = captures.getState(counterIndex) + 1
+              val newCaptures = captures.setState(counterIndex, counter)
+
+              val min = program(pc + 1)
+              if (Integer.unsigned_<(counter, min)) {
+                val targetPC = program(pc + 2)
+                loop(index, newCaptures, targetPC)
+              } else {
+                val max = program(pc + 3)
+                if (Integer.unsigned_>=(counter, max)) {
+                  val targetPC = program(pc + 4)
+                  loop(index, newCaptures, targetPC)
+                } else {
+                  loop(index, newCaptures, pc + 5)
+                }
+              }
+
+            case OpLoopMinMaxProgressChecks =>
+              val counterIndex = opArg
+              val counter = captures.getState(counterIndex) + 1
+              val newCaptures = captures.setState(counterIndex, counter)
+
+              val min = program(pc + 2)
+              if (Integer.unsigned_<(counter, min)) {
+                val targetPC = program(pc + 3)
+                loop(index, newCaptures, targetPC)
+              } else if (counter == min || index != newCaptures.getState(program(pc + 1))) {
+                val max = program(pc + 4)
+                if (Integer.unsigned_>=(counter, max)) {
+                  val targetPC = program(pc + 5)
+                  loop(index, newCaptures, targetPC)
+                } else {
+                  loop(index, newCaptures, pc + 6)
+                }
+              } else {
+                null
+              }
+
+            case OpMatch =>
+              new MatchResult(index, captures)
+          }
+        }
+
+        val result = loop(index, captures, pc)
+
+        if (result != null) {
+          result
+        } else if (stack.isEmpty) {
+          null
+        } else {
+          val (index, captures, pcs) = stack.pop()
+          outerLoop(index, captures, pcs)
+        }
+      }
+
+      outerLoop(startIndex, startCaptures, startPC)
+    }
   }
 
   /** A regular expression node.
@@ -1134,12 +1140,6 @@ private[regex] object WasmEngine extends Engine {
       val arg = boolToInt(forward) | (boolToInt(unicodeIgnoreCase) << 1) | (groupNumber << 2)
       buffer.add(makeWithArg(OpBackReferenceMatcher, arg))
     }
-  }
-
-  private def isCodePointBoundary(input: String, index: Int): Boolean = {
-    index == 0 ||
-    index == input.length() ||
-    !Character.isSurrogatePair(input.charAt(index - 1), input.charAt(index))
   }
 
   // !!! Lots of copy-paste with IndicesBuilder.Parser
