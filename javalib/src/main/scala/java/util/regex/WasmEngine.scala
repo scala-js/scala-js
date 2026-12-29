@@ -257,34 +257,36 @@ private[regex] object WasmEngine extends Engine {
 
   private final val OpForwardLiteralMatcher = 0
   private final val OpBackwardLiteralMatcher = 1
-  private final val OpForwardDotMatcher = 2
-  private final val OpBackwardDotMatcher = 3
-  private final val OpForwardCodePointSetMatcher = 4
-  private final val OpBackwardCodePointSetMatcher = 5
-  private final val OpBackReferenceMatcher = 6
+  private final val OpForwardCodePointMatcher = 2
+  private final val OpBackwardCodePointMatcher = 3
+  private final val OpForwardDotMatcher = 4
+  private final val OpBackwardDotMatcher = 5
+  private final val OpForwardCodePointSetMatcher = 6
+  private final val OpBackwardCodePointSetMatcher = 7
+  private final val OpBackReferenceMatcher = 8
 
-  private final val OpCaretAssertion = 7
-  private final val OpDollarAssertion = 8
-  private final val OpPosWordBoundaryAssertion = 9
-  private final val OpNegWordBoundaryAssertion = 10
-  private final val OpPositiveLookAroundMatcher = 11
-  private final val OpNegativeLookAroundMatcher = 12
+  private final val OpCaretAssertion = 9
+  private final val OpDollarAssertion = 10
+  private final val OpPosWordBoundaryAssertion = 11
+  private final val OpNegWordBoundaryAssertion = 12
+  private final val OpPositiveLookAroundMatcher = 13
+  private final val OpNegativeLookAroundMatcher = 14
 
-  private final val OpAtomicMatcher = 13
+  private final val OpAtomicMatcher = 15
 
-  private final val OpSaveIndex = 14
-  private final val OpSetZero = 15
-  private final val OpErase = 16
-  private final val OpJump = 17
-  private final val OpSplitNextFirst = 18
-  private final val OpSplitTargetFirst = 19
-  private final val OpIncAndJumpIfLt = 20
-  private final val OpIncAndJumpIfGe = 21
-  private final val OpLoopProgressCheck = 22
-  private final val OpLoopMinMaxChecks = 23
-  private final val OpLoopMinMaxProgressChecks = 24
+  private final val OpSaveIndex = 16
+  private final val OpSetZero = 17
+  private final val OpErase = 18
+  private final val OpJump = 19
+  private final val OpSplitNextFirst = 20
+  private final val OpSplitTargetFirst = 21
+  private final val OpIncAndJumpIfLt = 22
+  private final val OpIncAndJumpIfGe = 23
+  private final val OpLoopProgressCheck = 24
+  private final val OpLoopMinMaxChecks = 25
+  private final val OpLoopMinMaxProgressChecks = 26
 
-  private final val OpMatch = 25
+  private final val OpMatch = 27
 
   @inline private def makeWithArg(op: Int, arg: Int): Int =
     op | (arg << 5)
@@ -454,6 +456,10 @@ private[regex] object WasmEngine extends Engine {
       // scalastyle:on return
     }
 
+    @noinline
+    private def containedInSimpleFoldLoopOf(cp1: Int, cp2: Int): Boolean =
+      existsInSimpleFoldLoopOf(cp1, _ == cp2)
+
     /** Like `s1.regionMatches(unicodeIgnoreCase, i1, s2, i2, len)`, but assumes correct bounds. */
     private def regionMatches(s1: String, o1: Int, s2: String, o2: Int, len: Int): Boolean = {
       // scalastyle:off return
@@ -463,7 +469,7 @@ private[regex] object WasmEngine extends Engine {
         while (i != len) {
           val cp1 = s1.codePointAt(o1 + i)
           val cp2 = s2.codePointAt(o2 + i)
-          if (cp1 != cp2 && !existsInSimpleFoldLoopOf(cp1, _ == cp2))
+          if (cp1 != cp2 && !containedInSimpleFoldLoopOf(cp1, cp2))
             return false
           i += Character.charCount(cp1)
         }
@@ -503,12 +509,6 @@ private[regex] object WasmEngine extends Engine {
       }
     }
 
-    private def isCodePointBoundary(input: String, index: Int): Boolean = {
-      index == 0 ||
-      index == input.length() ||
-      !Character.isSurrogatePair(input.charAt(index - 1), input.charAt(index))
-    }
-
     private def coreAlgorithm(input: String, startIndex: Int,
         startCaptures: Captures, startPC: Int): MatchResult = {
       // scalastyle:off return
@@ -535,8 +535,7 @@ private[regex] object WasmEngine extends Engine {
               val len = literal.length()
               val endIndex = index + len
               if (Integer.unsigned_<=(endIndex, inputLen) &&
-                  regionMatches(input, index, literal, 0, len) &&
-                  isCodePointBoundary(input, endIndex)) {
+                  regionMatches(input, index, literal, 0, len)) {
                 loop(endIndex, captures, pc + 1)
               } else {
                 null
@@ -546,9 +545,35 @@ private[regex] object WasmEngine extends Engine {
               val literal = this.program.strings(opArg)
               val len = literal.length()
               val endIndex = index - len
-              if (endIndex >= 0 && regionMatches(input, endIndex, literal, 0, len) &&
-                  isCodePointBoundary(input, endIndex)) {
+              if (endIndex >= 0 && regionMatches(input, endIndex, literal, 0, len))
                 loop(endIndex, captures, pc + 1)
+              else
+                null
+
+            case OpForwardCodePointMatcher =>
+              if (index < inputLen) {
+                val targetCP = opArg
+                val inputCP = input.codePointAt(index)
+                if (inputCP == targetCP ||
+                    (unicodeIgnoreCase && containedInSimpleFoldLoopOf(inputCP, targetCP))) {
+                  loop(index + Character.charCount(inputCP), captures, pc + 1)
+                } else {
+                  null
+                }
+              } else {
+                null
+              }
+
+            case OpBackwardCodePointMatcher =>
+              if (index > 0) {
+                val targetCP = opArg
+                val inputCP = input.codePointBefore(index)
+                if (inputCP == targetCP ||
+                    (unicodeIgnoreCase && containedInSimpleFoldLoopOf(inputCP, targetCP))) {
+                  loop(index - Character.charCount(inputCP), captures, pc + 1)
+                } else {
+                  null
+                }
               } else {
                 null
               }
@@ -816,9 +841,29 @@ private[regex] object WasmEngine extends Engine {
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
-      val op = if (forward) OpForwardLiteralMatcher else OpBackwardLiteralMatcher
-      buffer.add(makeWithArg(op, builder.strings.size()))
-      builder.strings.add(literal)
+      val firstCP = literal.codePointAt(0)
+      if (literal.length() == Character.charCount(firstCP)) {
+        // A single code point, even after we tried to fuse consecutive literals
+        val op = if (forward) OpForwardCodePointMatcher else OpBackwardCodePointMatcher
+        buffer.add(makeWithArg(op, firstCP))
+      } else {
+        val op = if (forward) OpForwardLiteralMatcher else OpBackwardLiteralMatcher
+        buffer.add(makeWithArg(op, builder.strings.size()))
+        builder.strings.add(literal)
+      }
+    }
+  }
+
+  /** A matcher for a single lone surrogate. */
+  private final class LoneSurrogateMatcher(cp: Int) extends Matcher {
+    def definitelyNotEmpty: Boolean = true
+
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
+      val buffer = builder.instructions
+
+      // A single code point, even after we tried to fuse consecutive literals
+      val op = if (forward) OpForwardCodePointMatcher else OpBackwardCodePointMatcher
+      buffer.add(makeWithArg(op, cp))
     }
   }
 
@@ -1148,14 +1193,6 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** An explicit non-capturing group meant to prevent unintended fusion. */
-  private final class NonCapturingGroupMatcher(m: Matcher) extends Matcher {
-    def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
-
-    def codegen(builder: ProgramBuilder, forward: Boolean): Unit =
-      m.codegen(builder, forward)
-  }
-
   /** A back reference.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-backreference-matcher]]
@@ -1193,9 +1230,9 @@ private[regex] object WasmEngine extends Engine {
 
       while (true) {
         val groupCountBeforeBaseNode = parsedGroupCount
-        val dispatchCP = pattern.codePointAt(pIndex)
+        val dispatchChar = pattern.charAt(pIndex)
 
-        val baseNode = (dispatchCP: @switch) match {
+        val baseNode = (dispatchChar: @switch) match {
           case '|' =>
             // Complete one alternative
             alternatives.add(new MatchSequence(sequence))
@@ -1232,12 +1269,7 @@ private[regex] object WasmEngine extends Engine {
             } else if (indicator == "?:") {
               // Non-capturing group
               pIndex += 3
-              val inner = parseInsideParensAndClosingParen()
-              // Wrap literal matchers so that they do not merge with their neighbors
-              if (inner.isInstanceOf[LiteralMatcher])
-                new NonCapturingGroupMatcher(inner)
-              else
-                inner
+              parseInsideParensAndClosingParen()
             } else if (indicator == "?>") {
               // Atomic group (not supported by js.RegExp)
               pIndex += 3
@@ -1282,7 +1314,7 @@ private[regex] object WasmEngine extends Engine {
                 case 'p' | 'P' =>
                   new CodePointSetMatcher(parseUnicodePropertyWithBraces(), invert = c == 'P')
                 case _ =>
-                  makeSingleCodePointMatcher(c)
+                  new LiteralMatcher("" + c)
               }
             }
 
@@ -1296,9 +1328,20 @@ private[regex] object WasmEngine extends Engine {
             new CodePointSetMatcher(set, invert)
 
           case _ =>
-            val start = pIndex
-            pIndex += Character.charCount(dispatchCP)
-            makeSingleCodePointMatcher(dispatchCP)
+            pIndex += 1
+            if (Character.isSurrogate(dispatchChar)) {
+              // slow path
+              val nextChar = pattern.charAt(pIndex) // can't get out of bounds
+              if (Character.isSurrogatePair(dispatchChar, nextChar)) {
+                pIndex += 1
+                new LiteralMatcher("" + dispatchChar + nextChar)
+              } else {
+                // lone surrogate; this is dangerous, we must not let it fuse with neighbors
+                new LoneSurrogateMatcher(dispatchChar.toInt)
+              }
+            } else {
+              new LiteralMatcher("" + dispatchChar)
+            }
         }
 
         if (baseNode ne null) { // null if we just completed an alternative
@@ -1382,10 +1425,6 @@ private[regex] object WasmEngine extends Engine {
         pIndex += 1
       Integer.parseInt(pattern.substring(startIndex, pIndex))
     }
-
-    @inline
-    private def makeSingleCodePointMatcher(cp: Int): Matcher =
-      new LiteralMatcher(Character.toString(cp))
 
     private def parseCharacterClass(): CodePointSet = {
       val pattern = this.pattern // local copy
