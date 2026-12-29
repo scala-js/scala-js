@@ -261,7 +261,7 @@ private[regex] object WasmEngine extends Engine {
 
       // Step 13
       @inline @tailrec
-      def loop(): MatchState = {
+      def loop(): MatchResult = {
         if (lastIndex > length) {
           if (global || sticky)
             lastIndex = 0
@@ -269,20 +269,18 @@ private[regex] object WasmEngine extends Engine {
         } else {
           val r = coreAlgorithm(program, input, lastIndex, initCaptures, 0)
 
-          r match {
-            case Failure =>
-              if (sticky) {
-                lastIndex = 0
-                null
-              } else {
-                lastIndex =
-                  if (lastIndex == input.length()) lastIndex + 1
-                  else input.offsetByCodePoints(lastIndex, 1)
-                loop()
-              }
-
-            case r: MatchState =>
-              r
+          if (r == null) {
+            if (sticky) {
+              lastIndex = 0
+              null
+            } else {
+              lastIndex =
+                if (lastIndex == input.length()) lastIndex + 1
+                else input.offsetByCodePoints(lastIndex, 1)
+              loop()
+            }
+          } else {
+            r
           }
         }
       }
@@ -307,39 +305,20 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** A `MatchResult` is either a [[MatchState]] or the special token
-   *  [[Failure]] that indicates that the match failed.
+  /** Sucessful result of a matching operation.
    *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#pattern-matchresult]]
+   *  - `endIndex` is the `Char` offset into the input string after the last
+   *    code point matched by the pattern.
+   *  - `captures` holds the result of capturing parentheses and other state
+   *    variables.
+   *
+   *  Intermediate `MatchResult`s are used for atomic sub-expressions: atomic
+   *  groups, look-aheads and look-behinds.
+   *
+   *  `MatchResult`s are implicitly nullabel. A `null` value indicates a failed
+   *  match.
    */
-  private sealed abstract class MatchResult
-
-  /** Partial match state in the regular expression algorithms.
-   *
-   *  - `input` is the String being matched.
-   *  - `endIndex` is a non-negative integer, corresponding to a `Char` offset
-   *    into `input`, which is after the last input code point matched so far
-   *    by the pattern.
-   *  - `captures` holds the result of capturing parentheses.
-   *
-   *  The nth element of `captures` is either a CaptureRange representing the
-   *  range of characters captured by the nth set of capturing parentheses, or
-   *  undefined if the nth set of capturing parentheses hasn't been reached yet.
-   *  In our implementation, `undefined` is represented as the pair `(-1, -1)`.
-   *
-   *  Due to backtracking, many `MatchState`s may be in use at any time during
-   *  the matching process.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#pattern-matchstate]]
-   */
-  private final class MatchState(val endIndex: Int, val captures: Captures) extends MatchResult
-
-  private object MatchState {
-    def apply(endIndex: Int, captures: Captures): MatchState =
-      new MatchState(endIndex, captures)
-  }
-
-  private object Failure extends MatchResult
+  private final class MatchResult(val endIndex: Int, val captures: Captures)
 
   /** Does there exist a code point `x` in `cp`'s fold loop, other than `cp`, such that `f(x)`? */
   @inline
@@ -618,12 +597,11 @@ private[regex] object WasmEngine extends Engine {
             }
 
           case OpAtomicMatcher =>
-            coreAlgorithm(program0, input, index, captures, pc + 1) match {
-              case success: MatchState =>
-                loop(success.endIndex, success.captures, opArg)
-              case Failure =>
-                null
-            }
+            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
+            if (r != null)
+              loop(r.endIndex, r.captures, opArg)
+            else
+              null
 
           case OpCaretAssertion =>
             if (index == 0) {
@@ -677,20 +655,18 @@ private[regex] object WasmEngine extends Engine {
             }
 
           case OpPositiveLookAroundMatcher =>
-            coreAlgorithm(program0, input, index, captures, pc + 1) match {
-              case success: MatchState =>
-                loop(index, success.captures, opArg)
-              case Failure =>
-                null
-            }
+            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
+            if (r != null)
+              loop(index, r.captures, opArg)
+            else
+              null
 
           case OpNegativeLookAroundMatcher =>
-            coreAlgorithm(program0, input, index, captures, pc + 1) match {
-              case success: MatchState =>
-                null
-              case Failure =>
-                loop(index, captures, opArg)
-            }
+            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
+            if (r == null)
+              loop(index, captures, opArg)
+            else
+              null
 
           case OpForwardDotMatcher =>
             if (index < inputLen) {
@@ -753,7 +729,7 @@ private[regex] object WasmEngine extends Engine {
             }
 
           case OpMatch =>
-            MatchState(index, captures)
+            new MatchResult(index, captures)
         }
       }
 
@@ -762,7 +738,7 @@ private[regex] object WasmEngine extends Engine {
       if (result != null) {
         result
       } else if (stack.isEmpty) {
-        Failure
+        null
       } else {
         val (index, captures, pcs) = stack.pop()
         outerLoop(index, captures, pcs)
