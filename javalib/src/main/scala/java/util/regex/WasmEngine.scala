@@ -200,7 +200,8 @@ private[regex] object WasmEngine extends Engine {
       Arrays.fill(ranges, 0, capturesSize, -1)
     }
 
-    def toIndicesArray: IndicesArray = ranges.clone()
+    def toIndicesArray(capturesSize: Int): IndicesArray =
+      Arrays.copyOf(ranges, capturesSize)
 
     @inline
     def get(group: Int): (Int, Int) =
@@ -237,10 +238,6 @@ private[regex] object WasmEngine extends Engine {
       }
       new Captures(newRanges)
     }
-
-    def truncate(length: Int): Captures =
-      if (ranges.length == length) this
-      else new Captures(java.util.Arrays.copyOf(ranges, length))
   }
 
   /** Corresponds to a `js.RegExp`. */
@@ -260,6 +257,8 @@ private[regex] object WasmEngine extends Engine {
       if (!global && !sticky)
         lastIndex = 0
 
+      val initCaptures = new Captures(program.capturesLength, program.totalStateSize)
+
       // Step 13
       @inline @tailrec
       def loop(): MatchState = {
@@ -268,7 +267,6 @@ private[regex] object WasmEngine extends Engine {
             lastIndex = 0
           null
         } else {
-          val initCaptures = new Captures(program.capturesLength, program.totalStateSize)
           val r = coreAlgorithm(program, input, lastIndex, initCaptures, 0)
 
           r match {
@@ -301,8 +299,10 @@ private[regex] object WasmEngine extends Engine {
         if (global || sticky)
           this.lastIndex = e
 
-        val captures = r.captures.truncate(program.capturesLength).set(0, lastIndex, e)
-        new WasmExecResult(input, captures.toIndicesArray)
+        val captures = r.captures.toIndicesArray(program.capturesLength)
+        captures(0) = lastIndex
+        captures(1) = e
+        new WasmExecResult(input, captures)
       }
     }
   }
