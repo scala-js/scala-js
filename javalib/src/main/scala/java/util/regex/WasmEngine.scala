@@ -87,7 +87,7 @@ private[regex] object WasmEngine extends Engine {
     val program: Program = {
       val builder = new ProgramBuilder(capturesLength)
       root.codegen(builder, forward = true)
-      builder.instructions.add(OpMatch)
+      builder.add(OpMatch)
       builder.build()
     }
 
@@ -255,6 +255,9 @@ private[regex] object WasmEngine extends Engine {
    */
   private final class MatchResult(val endIndex: Int, val captures: Captures)
 
+  private final val OpBits = 5
+  private final val OpMask = (1 << OpBits) - 1
+
   private final val OpForwardLiteralMatcher = 0
   private final val OpBackwardLiteralMatcher = 1
   private final val OpForwardCodePointMatcher = 2
@@ -288,19 +291,53 @@ private[regex] object WasmEngine extends Engine {
 
   private final val OpMatch = 27
 
-  @inline private def makeWithArg(op: Int, arg: Int): Int =
-    op | (arg << 5)
-
-  @inline private def makeWithArg(op: Int, arg: Boolean): Int =
-    makeWithArg(op, boolToInt(arg))
-
   private final class ProgramBuilder(capturesLength: Int) {
     private var currentSize: Int = capturesLength
     private var totalSize: Int = capturesLength
 
-    val instructions = new ArrayList[Int]()
-    val strings = new ArrayList[String]()
-    val codePointSets = new ArrayList[CodePointSet]()
+    private val instructions = new ArrayList[Int]()
+    private val strings = new ArrayList[String]()
+    private val codePointSets = new ArrayList[CodePointSet]()
+
+    @inline
+    def add(op: Int): Unit =
+      instructions.add(op)
+
+    @inline
+    def add(op: Int, arg: Int): Unit =
+      instructions.add(op | (arg << OpBits))
+
+    @inline
+    def add(op: Int, arg: Boolean): Unit =
+      add(op, boolToInt(arg))
+
+    @inline
+    def reserveSlot(): Int = {
+      instructions.add(-1)
+      instructions.size() - 1
+    }
+
+    @inline
+    def setReservedSlot(slot: Int, op: Int): Unit =
+      instructions.set(slot, op)
+
+    @inline
+    def setReservedSlot(slot: Int, op: Int, arg: Int): Unit =
+      instructions.set(slot, op | (arg << OpBits))
+
+    @inline
+    def currentLabel(): Int =
+      instructions.size()
+
+    def addString(s: String): Int = {
+      strings.add(s)
+      strings.size() - 1
+    }
+
+    def addCodePointSet(set: CodePointSet): Int = {
+      codePointSets.add(set)
+      codePointSets.size() - 1
+    }
 
     def allocState(): Int = {
       currentSize += 1
@@ -521,10 +558,10 @@ private[regex] object WasmEngine extends Engine {
         @inline @tailrec
         def loop(index: Int, captures: Captures, pc: Int): MatchResult = {
           val instruction = program(pc)
-          val opCode = instruction & 31
+          val opCode = instruction & OpMask
 
           @inline def opArg: Int =
-            instruction >>> 5
+            instruction >>> OpBits
 
           (opCode: @switch) match {
             case OpForwardLiteralMatcher =>
@@ -837,17 +874,14 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = true
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
       val firstCP = literal.codePointAt(0)
       if (literal.length() == Character.charCount(firstCP)) {
         // A single code point, even after we tried to fuse consecutive literals
         val op = if (forward) OpForwardCodePointMatcher else OpBackwardCodePointMatcher
-        buffer.add(makeWithArg(op, firstCP))
+        builder.add(op, firstCP)
       } else {
         val op = if (forward) OpForwardLiteralMatcher else OpBackwardLiteralMatcher
-        buffer.add(makeWithArg(op, builder.strings.size()))
-        builder.strings.add(literal)
+        builder.add(op, builder.addString(literal))
       }
     }
   }
@@ -857,11 +891,9 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = true
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
       // A single code point, even after we tried to fuse consecutive literals
       val op = if (forward) OpForwardCodePointMatcher else OpBackwardCodePointMatcher
-      buffer.add(makeWithArg(op, cp))
+      builder.add(op, cp)
     }
   }
 
@@ -876,9 +908,8 @@ private[regex] object WasmEngine extends Engine {
       import builder._
 
       val op = if (forward) OpForwardCodePointSetMatcher else OpBackwardCodePointSetMatcher
-      val arg = boolToInt(invert) | (codePointSets.size() << 1)
-      instructions.add(makeWithArg(op, arg))
-      codePointSets.add(set)
+      val arg = boolToInt(invert) | (builder.addCodePointSet(set) << 1)
+      builder.add(op, arg)
     }
   }
 
@@ -897,8 +928,6 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = min != 0 && iterationDefinitelyNotEmpty
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
       val counterStateIndex =
         if (min != 0 || max != RepeatMatcher.MaxInfinity) builder.allocState()
         else -1
@@ -907,19 +936,19 @@ private[regex] object WasmEngine extends Engine {
         else -1
 
       if (counterStateIndex >= 0)
-        buffer.add(makeWithArg(OpSetZero, counterStateIndex))
+        builder.add(OpSetZero, counterStateIndex)
 
-      val startLabel = buffer.size()
+      val startLabel = builder.currentLabel()
 
       def emitErase(): Unit = {
         if (parenCount != 0) {
-          buffer.add(makeWithArg(OpErase, parenIndex))
-          buffer.add(parenCount)
+          builder.add(OpErase, parenIndex)
+          builder.add(parenCount)
         }
       }
 
       if (progressStateIndex >= 0)
-        buffer.add(makeWithArg(OpSaveIndex, progressStateIndex))
+        builder.add(OpSaveIndex, progressStateIndex)
 
       if (min == max) {
         // Exact number of repetitions; we won't need splitting at all
@@ -931,9 +960,9 @@ private[regex] object WasmEngine extends Engine {
         } else {
           emitErase()
           m.codegen(builder, forward)
-          buffer.add(makeWithArg(OpIncAndJumpIfLt, counterStateIndex))
-          buffer.add(min)
-          buffer.add(startLabel)
+          builder.add(OpIncAndJumpIfLt, counterStateIndex)
+          builder.add(min)
+          builder.add(startLabel)
         }
       } else if (min == 1 && iterationDefinitelyNotEmpty) {
         // Common case for '+'
@@ -942,62 +971,61 @@ private[regex] object WasmEngine extends Engine {
         m.codegen(builder, forward)
 
         if (max != MaxInfinity) {
-          buffer.add(makeWithArg(OpIncAndJumpIfGe, counterStateIndex))
-          buffer.add(max)
-          val endLabel = buffer.size() + 1 + 1
-          buffer.add(endLabel)
+          builder.add(OpIncAndJumpIfGe, counterStateIndex)
+          builder.add(max)
+          val endLabel = builder.currentLabel() + 1 + 1
+          builder.add(endLabel)
         }
 
         if (greedy)
-          buffer.add(makeWithArg(OpSplitTargetFirst, startLabel))
+          builder.add(OpSplitTargetFirst, startLabel)
         else
-          buffer.add(makeWithArg(OpSplitNextFirst, startLabel))
+          builder.add(OpSplitNextFirst, startLabel)
       } else if (min == 0) {
         // Common case for '*' and '?'; maybe a non-zero maximum bound
 
-        val initSplitIndex = buffer.size()
-        buffer.add(OpSplitNextFirst) // we'll rewrite this later
+        val splitSlot = builder.reserveSlot()
 
         if (max != 1)
           emitErase()
         m.codegen(builder, forward)
 
         if (progressStateIndex >= 0)
-          buffer.add(makeWithArg(OpLoopProgressCheck, progressStateIndex))
+          builder.add(OpLoopProgressCheck, progressStateIndex)
 
         if (max == MaxInfinity) {
-          buffer.add(makeWithArg(OpJump, startLabel))
+          builder.add(OpJump, startLabel)
         } else if (max > 1) {
-          buffer.add(makeWithArg(OpIncAndJumpIfLt, counterStateIndex))
-          buffer.add(max)
-          buffer.add(startLabel)
+          builder.add(OpIncAndJumpIfLt, counterStateIndex)
+          builder.add(max)
+          builder.add(startLabel)
         }
 
-        val endLabel = buffer.size()
+        val endLabel = builder.currentLabel()
         if (greedy)
-          buffer.set(initSplitIndex, makeWithArg(OpSplitNextFirst, endLabel))
+          builder.setReservedSlot(splitSlot, OpSplitNextFirst, endLabel)
         else
-          buffer.set(initSplitIndex, makeWithArg(OpSplitTargetFirst, endLabel))
+          builder.setReservedSlot(splitSlot, OpSplitTargetFirst, endLabel)
       } else {
         emitErase()
         m.codegen(builder, forward)
 
         if (progressStateIndex < 0) {
-          buffer.add(makeWithArg(OpLoopMinMaxChecks, counterStateIndex))
+          builder.add(OpLoopMinMaxChecks, counterStateIndex)
         } else {
-          buffer.add(makeWithArg(OpLoopMinMaxProgressChecks, counterStateIndex))
-          buffer.add(progressStateIndex)
+          builder.add(OpLoopMinMaxProgressChecks, counterStateIndex)
+          builder.add(progressStateIndex)
         }
-        buffer.add(min)
-        buffer.add(startLabel)
-        buffer.add(max)
-        val endLabel = buffer.size() + 1 + 1
-        buffer.add(endLabel)
+        builder.add(min)
+        builder.add(startLabel)
+        builder.add(max)
+        val endLabel = builder.currentLabel() + 1 + 1
+        builder.add(endLabel)
 
         if (greedy)
-          buffer.add(makeWithArg(OpSplitTargetFirst, startLabel))
+          builder.add(OpSplitTargetFirst, startLabel)
         else
-          buffer.add(makeWithArg(OpSplitNextFirst, startLabel))
+          builder.add(OpSplitNextFirst, startLabel)
       }
 
       if (progressStateIndex >= 0)
@@ -1022,15 +1050,12 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
-      val initInstrIndex = buffer.size()
-      buffer.add(OpAtomicMatcher) // rewritten later
+      val initInstrSlot = builder.reserveSlot()
 
       m.codegen(builder, forward)
-      buffer.add(OpMatch)
+      builder.add(OpMatch)
 
-      buffer.set(initInstrIndex, makeWithArg(OpAtomicMatcher, buffer.size()))
+      builder.setReservedSlot(initInstrSlot, OpAtomicMatcher, builder.currentLabel())
     }
   }
 
@@ -1055,20 +1080,16 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = m1.definitelyNotEmpty && m2.definitelyNotEmpty
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
-      val splitIndex = buffer.size()
-      buffer.add(OpSplitNextFirst) // rewritten later
+      val splitSlot = builder.reserveSlot()
 
       m1.codegen(builder, forward)
-      val jumpIndex = buffer.size()
-      buffer.add(OpJump) // rewritten later
+      val jumpSlot = builder.reserveSlot()
 
-      buffer.set(splitIndex, makeWithArg(OpSplitNextFirst, buffer.size()))
+      builder.setReservedSlot(splitSlot, OpSplitNextFirst, builder.currentLabel())
 
       m2.codegen(builder, forward)
 
-      buffer.set(jumpIndex, makeWithArg(OpJump, buffer.size()))
+      builder.setReservedSlot(jumpSlot, OpJump, builder.currentLabel())
     }
   }
 
@@ -1115,16 +1136,13 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = false
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
-      val initInstrIndex = buffer.size()
-      buffer.add(OpPositiveLookAroundMatcher) // rewritten later
+      val initInstrSlot = builder.reserveSlot()
 
       m.codegen(builder, forward = this.forward) // ignore forward param
-      buffer.add(OpMatch)
+      builder.add(OpMatch)
 
       val op = if (positive) OpPositiveLookAroundMatcher else OpNegativeLookAroundMatcher
-      buffer.set(initInstrIndex, makeWithArg(op, buffer.size()))
+      builder.setReservedSlot(initInstrSlot, op, builder.currentLabel())
     }
   }
 
@@ -1136,7 +1154,7 @@ private[regex] object WasmEngine extends Engine {
       val actualOp =
         if (!forward && op == OpForwardDotMatcher) OpBackwardDotMatcher
         else op
-      builder.instructions.add(actualOp)
+      builder.add(actualOp)
     }
   }
 
@@ -1181,15 +1199,13 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
       val (startIndex, endIndex) =
         if (forward) (number * 2, number * 2 + 1)
         else (number * 2 + 1, number * 2)
 
-      buffer.add(makeWithArg(OpSaveIndex, startIndex))
+      builder.add(OpSaveIndex, startIndex)
       m.codegen(builder, forward)
-      buffer.add(makeWithArg(OpSaveIndex, endIndex))
+      builder.add(OpSaveIndex, endIndex)
     }
   }
 
@@ -1201,10 +1217,8 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean = false
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
       val arg = boolToInt(forward) | (groupNumber << 1)
-      buffer.add(makeWithArg(OpBackReferenceMatcher, arg))
+      builder.add(OpBackReferenceMatcher, arg)
     }
   }
 
