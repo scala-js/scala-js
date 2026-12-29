@@ -58,6 +58,7 @@ jobs:
       run: npm ci
     - name: Run CI script
       env:
+        SBT_ARGS: "-J-Xmx5G -J-Xss4m"
         scala: ${{ matrix.scala }}
         v: ${{ matrix.v }}
         testMinify: ${{ matrix.testMinify }}

@@ -1,8 +1,3 @@
-# Shared helpers for the CI task scripts in tasks/.
-SBT_ARGS="-J-Xmx5G -J-Xss4m"
-
-# Define sbtretry and sbtnoretry
-
 sbtretry() {
   local TIMEOUT=45m
   echo "RUNNING timeout -k 5 $TIMEOUT sbt" "$@"
