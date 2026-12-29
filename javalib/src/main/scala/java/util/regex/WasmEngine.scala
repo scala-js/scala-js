@@ -368,8 +368,8 @@ private[regex] object WasmEngine extends Engine {
   private final val OpBackwardDotMatcher = 11
   private final val OpForwardCharacterSetMatcher = 12
   private final val OpBackwardCharacterSetMatcher = 13
-  private final val OpSplit = 14
-  private final val OpSplitReverse = 15
+  private final val OpSplitNextFirst = 14
+  private final val OpSplitTargetFirst = 15
   private final val OpSaveIndex = 16
   private final val OpSetZero = 17
   private final val OpErase = 18
@@ -470,8 +470,6 @@ private[regex] object WasmEngine extends Engine {
 
   private def coreAlgorithm(program0: Program, input: String, startIndex: Int,
       startCaptures: Captures, startPC: Int): MatchResult = {
-    // https://algorithm.tamnd.com/backtracking-regex-matching/
-
     // scalastyle:off return
 
     val program = program0.instructions
@@ -494,26 +492,24 @@ private[regex] object WasmEngine extends Engine {
           case OpLiteralMatcher =>
             val literal = program0.strings(opArg)
             val endIndex = index + literal.length()
-            if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex)) {
+            if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex))
               loop(endIndex, captures, pc + 1)
-            } else {
+            else
               null
-            }
 
           case OpBackwardLiteralMatcher =>
             val literal = program0.strings(opArg)
             val endIndex = index - literal.length()
-            if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex)) {
+            if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex))
               loop(endIndex, captures, pc + 1)
-            } else {
+            else
               null
-            }
 
-          case OpSplit =>
+          case OpSplitNextFirst =>
             stack.push(index, captures, opArg)
             loop(index, captures, pc + 1)
 
-          case OpSplitReverse =>
+          case OpSplitTargetFirst =>
             stack.push(index, captures, pc + 1)
             loop(index, captures, opArg)
 
@@ -590,11 +586,10 @@ private[regex] object WasmEngine extends Engine {
             }
 
           case OpCheckMatcher =>
-            if (index != captures.getState(opArg)) {
+            if (index != captures.getState(opArg))
               loop(index, captures, pc + 1)
-            } else {
+            else
               null
-            }
 
           case OpAtomicMatcher =>
             val r = coreAlgorithm(program0, input, index, captures, pc + 1)
@@ -604,30 +599,38 @@ private[regex] object WasmEngine extends Engine {
               null
 
           case OpCaretAssertion =>
-            if (index == 0) {
+            if (index == 0)
               loop(index, captures, pc + 1)
-            } else {
+            else
               null
-            }
 
           case OpDollarAssertion =>
-            if (index == inputLen) {
+            if (index == inputLen)
               loop(index, captures, pc + 1)
-            } else {
+            else
               null
-            }
 
           case OpWordBoundaryAssertion =>
-            import WordBoundaryAssertion._
-            val a = isWordChar(input, index - 1)
-            val b = isWordChar(input, index)
+            def isWordChar(e: Int): Boolean = {
+              if (e < 0 || e >= inputLen) {
+                false
+              } else {
+                // https://262.ecma-international.org/15.0/index.html#ASCII-word-characters
+                // Since only ASCII chars can match, we can use charAt instead of codePointAt
+                val c = input.charAt(e).toInt
+                val lc = c | 0x20
+                (lc >= 'a' && lc <= 'z') || (c >= '0' && c <= '9') || (c == '_')
+              }
+            }
+
+            val a = isWordChar(index - 1)
+            val b = isWordChar(index)
             val isBoundary = a != b
             val negated = opArg != 0
-            if (isBoundary != negated) {
+            if (isBoundary != negated)
               loop(index, captures, pc + 1)
-            } else {
+            else
               null
-            }
 
           case OpBackReferenceMatcher =>
             val arg = opArg
@@ -669,18 +672,16 @@ private[regex] object WasmEngine extends Engine {
               null
 
           case OpForwardDotMatcher =>
-            if (index < inputLen) {
+            if (index < inputLen)
               loop(indexPlusOneCodePoint(input, index), captures, pc + 1)
-            } else {
+            else
               null
-            }
 
           case OpBackwardDotMatcher =>
-            if (index > 0) {
+            if (index > 0)
               loop(indexMinusOneCodePoint(input, index), captures, pc + 1)
-            } else {
+            else
               null
-            }
 
           case OpForwardCharacterSetMatcher =>
             // https://262.ecma-international.org/15.0/index.html#sec-compileatom
@@ -746,33 +747,22 @@ private[regex] object WasmEngine extends Engine {
     }
 
     outerLoop(startIndex, startCaptures, startPC)
-
-    // scalastyle:on return
   }
 
-  /** A regular expression node, which embeds the matching logic.
+  /** A regular expression node.
    *
-   *  A `Matcher` is an *Abstract Closure* that takes a [[MatchState]] and a
-   *  [[MatcherContinuation]] and returns a [[MatchResult]] result.
-   *
-   *  A `Matcher` attempts to match a middle subpattern (specified by the
-   *  closure's captured values) of the pattern against the `MatchState`'s
-   *  `input`, starting at the intermediate state given by its `MatchState`
-   *  argument. The `MatcherContinuation` argument should be a closure that
-   *  matches the rest of the pattern. After matching the subpattern of a
-   *  pattern to obtain a new `MatchState`, the `Matcher` then calls
-   *  `MatcherContinuation` on that new `MatchState` to test if the rest of the
-   *  pattern can match as well. If it can, the `Matcher` returns the
-   *  `MatchState` returned by `MatcherContinuation`; if not, the `Matcher` may
-   *  try different choices at its choice points, repeatedly calling
-   *  `MatcherContinuation` until it either succeeds or all possibilities have
-   *  been exhausted.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#pattern-matcher]]
+   *  It can be compiled to dedicated program code.
    */
   private sealed abstract class Matcher {
+
+    /** Tests whether this matcher only matches non-empty substrings.
+     *
+     *  When the iteration of a `RepeatMatcher` is definitely non-empty, we
+     *  can optimize away the progress checks.
+     */
     def definitelyNotEmpty: Boolean
 
+    /** Generates the program code for this matcher. */
     def codegen(builder: ProgramBuilder): Unit
   }
 
@@ -843,14 +833,14 @@ private[regex] object WasmEngine extends Engine {
         }
 
         if (greedy)
-          buffer.add(makeWithArg(OpSplitReverse, startLabel))
+          buffer.add(makeWithArg(OpSplitTargetFirst, startLabel))
         else
-          buffer.add(makeWithArg(OpSplit, startLabel))
+          buffer.add(makeWithArg(OpSplitNextFirst, startLabel))
       } else if (min == 0) {
         // Common case for '*' and '?'; maybe a non-zero maximum bound
 
         val initSplitIndex = buffer.size()
-        buffer.add(OpSplit) // we'll rewrite this later
+        buffer.add(OpSplitNextFirst) // we'll rewrite this later
 
         if (max != 1)
           emitErase()
@@ -869,9 +859,9 @@ private[regex] object WasmEngine extends Engine {
 
         val endLabel = buffer.size()
         if (greedy)
-          buffer.set(initSplitIndex, makeWithArg(OpSplit, endLabel))
+          buffer.set(initSplitIndex, makeWithArg(OpSplitNextFirst, endLabel))
         else
-          buffer.set(initSplitIndex, makeWithArg(OpSplitReverse, endLabel))
+          buffer.set(initSplitIndex, makeWithArg(OpSplitTargetFirst, endLabel))
       } else {
         emitErase()
         m.codegen(builder)
@@ -889,9 +879,9 @@ private[regex] object WasmEngine extends Engine {
         buffer.add(endLabel)
 
         if (greedy)
-          buffer.add(makeWithArg(OpSplitReverse, startLabel))
+          buffer.add(makeWithArg(OpSplitTargetFirst, startLabel))
         else
-          buffer.add(makeWithArg(OpSplit, startLabel))
+          buffer.add(makeWithArg(OpSplitNextFirst, startLabel))
       }
 
       if (progressStateIndex >= 0)
@@ -937,13 +927,6 @@ private[regex] object WasmEngine extends Engine {
       repeatMatcher
   }
 
-  /** A forward literal matcher. */
-  private object EmptyMatcher extends Matcher {
-    def definitelyNotEmpty: Boolean = false
-
-    def codegen(builder: ProgramBuilder): Unit = ()
-  }
-
   /** An alternatives node such as `ab|cd`.
    *
    *  Generalized to `n >= 0` alternatives from `MatchTwoAlternatives`.
@@ -958,13 +941,13 @@ private[regex] object WasmEngine extends Engine {
       val buffer = builder.instructions
 
       val splitIndex = buffer.size()
-      buffer.add(OpSplit) // rewritten later
+      buffer.add(OpSplitNextFirst) // rewritten later
 
       m1.codegen(builder)
       val jumpIndex = buffer.size()
       buffer.add(OpJump) // rewritten later
 
-      buffer.set(splitIndex, makeWithArg(OpSplit, buffer.size()))
+      buffer.set(splitIndex, makeWithArg(OpSplitNextFirst, buffer.size()))
 
       m2.codegen(builder)
 
@@ -987,33 +970,22 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchsequence]]
    */
-  private final class MatchSequence(val m1: Matcher, val m2: Matcher) extends Matcher {
-    def definitelyNotEmpty: Boolean = m1.definitelyNotEmpty || m2.definitelyNotEmpty
+  private final class MatchSequence(matchers: ArrayList[Matcher], forward: Boolean)
+      extends Matcher {
+    def definitelyNotEmpty: Boolean =
+      matchers.scalaOps.exists(_.definitelyNotEmpty)
 
     def codegen(builder: ProgramBuilder): Unit = {
-      m1.codegen(builder)
-      m2.codegen(builder)
-    }
-  }
-
-  private def makeMatchSequence(sequence: ArrayList[Matcher], forward: Boolean): Matcher = {
-    sequence.size() match {
-      case 0 =>
-        EmptyMatcher
-      case 1 =>
-        sequence.get(0)
-      case size if forward =>
-        val iter = sequence.listIterator(size)
-        var result = iter.previous()
-        while (iter.hasPrevious())
-          result = new MatchSequence(iter.previous(), result)
-        result
-      case size =>
-        val iter = sequence.listIterator()
-        var result = iter.next()
-        while (iter.hasNext())
-          result = new MatchSequence(iter.next(), result)
-        result
+      if (forward) {
+        for (i <- 0 until matchers.size())
+          matchers.get(i).codegen(builder)
+      } else {
+        var i = matchers.size() - 1
+        while (i >= 0) {
+          matchers.get(i).codegen(builder)
+          i -= 1
+        }
+      }
     }
   }
 
@@ -1048,18 +1020,6 @@ private[regex] object WasmEngine extends Engine {
 
     def codegen(builder: ProgramBuilder): Unit =
       builder.instructions.add(makeWithArg(OpWordBoundaryAssertion, negated))
-  }
-
-  private object WordBoundaryAssertion {
-    def isWordChar(input: String, e: Int): Boolean = {
-      if (e < 0 || e >= input.length()) {
-        false
-      } else {
-        // https://262.ecma-international.org/15.0/index.html#ASCII-word-characters
-        val c = input.codePointAt(e)
-        (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c == '_')
-      }
-    }
   }
 
   /** A positive look-around group of the form `(?= )` or `(?<= )`.
@@ -1270,10 +1230,6 @@ private[regex] object WasmEngine extends Engine {
       val alternatives = new ArrayList[Matcher]() // completed alternatives
       var sequence = new ArrayList[Matcher]() // current sequence
 
-      // Explicitly take the sequence, otherwise we capture a `var`
-      def completeSequence(sequence: ArrayList[Matcher]): Matcher =
-        makeMatchSequence(sequence, forward)
-
       while (true) {
         val groupCountBeforeBaseNode = parsedGroupCount
         val dispatchCP = pattern.codePointAt(pIndex)
@@ -1281,7 +1237,7 @@ private[regex] object WasmEngine extends Engine {
         val baseNode = (dispatchCP: @switch) match {
           case '|' =>
             // Complete one alternative
-            alternatives.add(completeSequence(sequence))
+            alternatives.add(new MatchSequence(sequence, forward))
             sequence = new ArrayList[Matcher]()
             pIndex += 1
             null
@@ -1289,7 +1245,7 @@ private[regex] object WasmEngine extends Engine {
           case ')' =>
             // Complete the last alternative
             pIndex += 1 // go past the closing paren
-            val lastAlternative = completeSequence(sequence)
+            val lastAlternative = new MatchSequence(sequence, forward)
             if (alternatives.size() == 0) {
               return lastAlternative
             } else {
