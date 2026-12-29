@@ -360,25 +360,26 @@ private[regex] object WasmEngine extends Engine {
   private final val OpAtomicMatcher = 3
   private final val OpCaretAssertion = 4
   private final val OpDollarAssertion = 5
-  private final val OpWordBoundaryAssertion = 6
-  private final val OpBackReferenceMatcher = 7
-  private final val OpPositiveLookAroundMatcher = 8
-  private final val OpNegativeLookAroundMatcher = 9
-  private final val OpForwardDotMatcher = 10
-  private final val OpBackwardDotMatcher = 11
-  private final val OpForwardCodePointSetMatcher = 12
-  private final val OpBackwardCodePointSetMatcher = 13
-  private final val OpSplitNextFirst = 14
-  private final val OpSplitTargetFirst = 15
-  private final val OpSaveIndex = 16
-  private final val OpSetZero = 17
-  private final val OpErase = 18
-  private final val OpJump = 19
-  private final val OpIncAndJumpIfLt = 20
-  private final val OpIncAndJumpIfGe = 21
-  private final val OpLoopMinMaxChecks = 22
-  private final val OpLoopMinMaxProgressChecks = 23
-  private final val OpMatch = 24
+  private final val OpPosWordBoundaryAssertion = 6
+  private final val OpNegWordBoundaryAssertion = 7
+  private final val OpBackReferenceMatcher = 8
+  private final val OpPositiveLookAroundMatcher = 9
+  private final val OpNegativeLookAroundMatcher = 10
+  private final val OpForwardDotMatcher = 11
+  private final val OpBackwardDotMatcher = 12
+  private final val OpForwardCodePointSetMatcher = 13
+  private final val OpBackwardCodePointSetMatcher = 14
+  private final val OpSplitNextFirst = 15
+  private final val OpSplitTargetFirst = 16
+  private final val OpSaveIndex = 17
+  private final val OpSetZero = 18
+  private final val OpErase = 19
+  private final val OpJump = 20
+  private final val OpIncAndJumpIfLt = 21
+  private final val OpIncAndJumpIfGe = 22
+  private final val OpLoopMinMaxChecks = 23
+  private final val OpLoopMinMaxProgressChecks = 24
+  private final val OpMatch = 25
 
   @inline private def makeWithArg(op: Int, arg: Int): Int =
     op | (arg << 5)
@@ -610,7 +611,7 @@ private[regex] object WasmEngine extends Engine {
             else
               null
 
-          case OpWordBoundaryAssertion =>
+          case OpPosWordBoundaryAssertion | OpNegWordBoundaryAssertion =>
             def isWordChar(e: Int): Boolean = {
               if (e < 0 || e >= inputLen) {
                 false
@@ -626,7 +627,7 @@ private[regex] object WasmEngine extends Engine {
             val a = isWordChar(index - 1)
             val b = isWordChar(index)
             val isBoundary = a != b
-            val negated = opArg != 0
+            val negated = opCode == OpNegWordBoundaryAssertion
             if (isBoundary != negated)
               loop(index, captures, pc + 1)
             else
@@ -988,40 +989,7 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** `^` assertion.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
-   */
-  private object CaretAssertion extends Matcher {
-    def definitelyNotEmpty: Boolean = false
-
-    def codegen(builder: ProgramBuilder, forward: Boolean): Unit =
-      builder.instructions.add(OpCaretAssertion)
-  }
-
-  /** `$` assertion.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
-   */
-  private object DollarAssertion extends Matcher {
-    def definitelyNotEmpty: Boolean = false
-
-    def codegen(builder: ProgramBuilder, forward: Boolean): Unit =
-      builder.instructions.add(OpDollarAssertion)
-  }
-
-  /** `\b` or `\B` assertion, assuming the 'i' flag was not used.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
-   */
-  private final class WordBoundaryAssertion(negated: Boolean) extends Matcher {
-    def definitelyNotEmpty: Boolean = false
-
-    def codegen(builder: ProgramBuilder, forward: Boolean): Unit =
-      builder.instructions.add(makeWithArg(OpWordBoundaryAssertion, negated))
-  }
-
-  /** A positive look-around group of the form `(?= )` or `(?<= )`.
+  /** A look-around group of the form `(?= )` `(?! )`, `(?<= )` or `(?<! )`.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
@@ -1043,7 +1011,7 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** A forward literal matcher. */
+  /** A literal matcher. */
   private final class LiteralMatcher(val literal: String) extends Matcher {
     def definitelyNotEmpty: Boolean = true
 
@@ -1056,20 +1024,52 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** The `.` matcher, which matches any single code point.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
-   */
-  private object DotMatcher extends Matcher {
-    def definitelyNotEmpty: Boolean = true
+  /** A simple matcher without argument. */
+  private final class SimpleMatcher(op: Int) extends Matcher {
+    def definitelyNotEmpty: Boolean = op == OpForwardDotMatcher
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val op = if (forward) OpForwardDotMatcher else OpBackwardDotMatcher
-      builder.instructions.add(op)
+      val actualOp =
+        if (!forward && op == OpForwardDotMatcher) OpBackwardDotMatcher
+        else op
+      builder.instructions.add(actualOp)
     }
   }
 
-  /** Forward Matcher for a `CodePointSet`.
+  private object SimpleMatcher {
+
+    /** The `.` matcher, which matches any single code point.
+     *
+     *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
+     */
+    val Dot = new SimpleMatcher(OpForwardDotMatcher)
+
+    /** `^` assertion.
+     *
+     *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
+     */
+    val Caret = new SimpleMatcher(OpCaretAssertion)
+
+    /** `$` assertion.
+     *
+     *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
+     */
+    val Dollar = new SimpleMatcher(OpDollarAssertion)
+
+    /** `\b` assertion, assuming the 'i' flag was not used.
+     *
+     *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
+     */
+    val PosWordBoundary = new SimpleMatcher(OpPosWordBoundaryAssertion)
+
+    /** `\B` assertion, assuming the 'i' flag was not used.
+     *
+     *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
+     */
+    val NegWordBoundary = new SimpleMatcher(OpNegWordBoundaryAssertion)
+  }
+
+  /** Matcher for a `CodePointSet`.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
@@ -1223,15 +1223,15 @@ private[regex] object WasmEngine extends Engine {
 
           case '.' =>
             pIndex += 1
-            DotMatcher
+            SimpleMatcher.Dot
 
           case '^' =>
             pIndex += 1
-            CaretAssertion
+            SimpleMatcher.Caret
 
           case '$' =>
             pIndex += 1
-            DollarAssertion
+            SimpleMatcher.Dollar
 
           case '\\' =>
             pIndex += 1
@@ -1249,7 +1249,10 @@ private[regex] object WasmEngine extends Engine {
                     throw new AssertionError(
                         s"PatternCompiler was not supposed to generate \\$c with the 'i' flag")
                   }
-                  new WordBoundaryAssertion(negated = c == 'B')
+                  if (c == 'b')
+                    SimpleMatcher.PosWordBoundary
+                  else
+                    SimpleMatcher.NegWordBoundary
                 case 'p' | 'P' =>
                   new CodePointSetMatcher(parseUnicodePropertyWithBraces(),
                       invert = c == 'P', unicodeIgnoreCase)
