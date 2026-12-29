@@ -354,31 +354,35 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  private final val OpLiteralMatcher = 0
+  private final val OpForwardLiteralMatcher = 0
   private final val OpBackwardLiteralMatcher = 1
-  private final val OpCheckMatcher = 2
-  private final val OpAtomicMatcher = 3
-  private final val OpCaretAssertion = 4
-  private final val OpDollarAssertion = 5
-  private final val OpPosWordBoundaryAssertion = 6
-  private final val OpNegWordBoundaryAssertion = 7
-  private final val OpBackReferenceMatcher = 8
-  private final val OpPositiveLookAroundMatcher = 9
-  private final val OpNegativeLookAroundMatcher = 10
-  private final val OpForwardDotMatcher = 11
-  private final val OpBackwardDotMatcher = 12
-  private final val OpForwardCodePointSetMatcher = 13
-  private final val OpBackwardCodePointSetMatcher = 14
-  private final val OpSplitNextFirst = 15
-  private final val OpSplitTargetFirst = 16
-  private final val OpSaveIndex = 17
-  private final val OpSetZero = 18
-  private final val OpErase = 19
-  private final val OpJump = 20
-  private final val OpIncAndJumpIfLt = 21
-  private final val OpIncAndJumpIfGe = 22
+  private final val OpForwardDotMatcher = 2
+  private final val OpBackwardDotMatcher = 3
+  private final val OpForwardCodePointSetMatcher = 4
+  private final val OpBackwardCodePointSetMatcher = 5
+  private final val OpBackReferenceMatcher = 6
+
+  private final val OpCaretAssertion = 7
+  private final val OpDollarAssertion = 8
+  private final val OpPosWordBoundaryAssertion = 9
+  private final val OpNegWordBoundaryAssertion = 10
+  private final val OpPositiveLookAroundMatcher = 11
+  private final val OpNegativeLookAroundMatcher = 12
+
+  private final val OpAtomicMatcher = 13
+
+  private final val OpSaveIndex = 14
+  private final val OpSetZero = 15
+  private final val OpErase = 16
+  private final val OpJump = 17
+  private final val OpSplitNextFirst = 18
+  private final val OpSplitTargetFirst = 19
+  private final val OpIncAndJumpIfLt = 20
+  private final val OpIncAndJumpIfGe = 21
+  private final val OpLoopProgressCheck = 22
   private final val OpLoopMinMaxChecks = 23
   private final val OpLoopMinMaxProgressChecks = 24
+
   private final val OpMatch = 25
 
   @inline private def makeWithArg(op: Int, arg: Int): Int =
@@ -490,7 +494,7 @@ private[regex] object WasmEngine extends Engine {
           instruction >>> 5
 
         (opCode: @switch) match {
-          case OpLiteralMatcher =>
+          case OpForwardLiteralMatcher =>
             val literal = program0.strings(opArg)
             val endIndex = index + literal.length()
             if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex))
@@ -506,13 +510,141 @@ private[regex] object WasmEngine extends Engine {
             else
               null
 
-          case OpSplitNextFirst =>
-            stack.push(index, captures, opArg)
-            loop(index, captures, pc + 1)
+          case OpForwardDotMatcher =>
+            if (index < inputLen)
+              loop(indexPlusOneCodePoint(input, index), captures, pc + 1)
+            else
+              null
 
-          case OpSplitTargetFirst =>
-            stack.push(index, captures, pc + 1)
-            loop(index, captures, opArg)
+          case OpBackwardDotMatcher =>
+            if (index > 0)
+              loop(indexMinusOneCodePoint(input, index), captures, pc + 1)
+            else
+              null
+
+          case OpForwardCodePointSetMatcher =>
+            // https://262.ecma-international.org/15.0/index.html#sec-compileatom
+
+            if (index < inputLen) {
+              val arg = opArg
+              val invert = (arg & 1) != 0
+              val unicodeIgnoreCase = (arg & 2) != 0
+              val set = program0.codePointSets(arg >>> 2)
+
+              val cp = input.codePointAt(index)
+              val found = {
+                set.contains(cp) ||
+                (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
+              }
+              if (found != invert) {
+                loop(index + Character.charCount(cp), captures, pc + 1)
+              } else {
+                null
+              }
+            } else {
+              null
+            }
+
+          case OpBackwardCodePointSetMatcher =>
+            if (index > 0) {
+              val arg = opArg
+              val invert = (arg & 1) != 0
+              val unicodeIgnoreCase = (arg & 2) != 0
+              val set = program0.codePointSets(arg >>> 2)
+
+              val cp = input.codePointBefore(index)
+              val found = {
+                set.contains(cp) ||
+                (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
+              }
+              if (found != invert) {
+                loop(index - Character.charCount(cp), captures, pc + 1)
+              } else {
+                null
+              }
+            } else {
+              null
+            }
+
+          case OpBackReferenceMatcher =>
+            val arg = opArg
+            val groupNumber = arg >>> 2
+            val ref = captures.get(groupNumber)
+            if (ref._1 < 0) {
+              // That group was not matched; match an empty string
+              loop(index, captures, pc + 1)
+            } else {
+              val refStart = ref._1
+              val refLen = ref._2 - refStart
+
+              val forward = (arg & 1) != 0
+              val unicodeIgnoreCase = (arg & 2) != 0
+
+              val endIndex = if (forward) index + refLen else index - refLen
+              val lookAt = if (forward) index else endIndex
+
+              // regionMatches returns false on out-of-bounds
+              if (input.regionMatches(unicodeIgnoreCase, lookAt, input, refStart, refLen)) {
+                loop(endIndex, captures, pc + 1)
+              } else {
+                null
+              }
+            }
+
+          case OpCaretAssertion =>
+            if (index == 0)
+              loop(index, captures, pc + 1)
+            else
+              null
+
+          case OpDollarAssertion =>
+            if (index == inputLen)
+              loop(index, captures, pc + 1)
+            else
+              null
+
+          case OpPosWordBoundaryAssertion | OpNegWordBoundaryAssertion =>
+            def isWordChar(e: Int): Boolean = {
+              if (e < 0 || e >= inputLen) {
+                false
+              } else {
+                // https://262.ecma-international.org/15.0/index.html#ASCII-word-characters
+                // Since only ASCII chars can match, we can use charAt instead of codePointAt
+                val c = input.charAt(e).toInt
+                val lc = c | 0x20
+                (lc >= 'a' && lc <= 'z') || (c >= '0' && c <= '9') || (c == '_')
+              }
+            }
+
+            val a = isWordChar(index - 1)
+            val b = isWordChar(index)
+            val isBoundary = a != b
+            val negated = opCode == OpNegWordBoundaryAssertion
+            if (isBoundary != negated)
+              loop(index, captures, pc + 1)
+            else
+              null
+
+          case OpPositiveLookAroundMatcher =>
+            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
+            if (r != null)
+              loop(index, r.captures, opArg)
+            else
+              null
+
+          case OpNegativeLookAroundMatcher =>
+            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
+            if (r == null)
+              loop(index, captures, opArg)
+            else
+              null
+
+          case OpAtomicMatcher =>
+            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
+            if (r != null)
+              loop(r.endIndex, r.captures, opArg)
+            else
+              null
 
           case OpSaveIndex =>
             val newCaptures = captures.setState(opArg, index)
@@ -526,6 +658,14 @@ private[regex] object WasmEngine extends Engine {
             loop(index, captures.erase(parenIndex = opArg, parenCount = program(pc + 1)), pc + 2)
 
           case OpJump =>
+            loop(index, captures, opArg)
+
+          case OpSplitNextFirst =>
+            stack.push(index, captures, opArg)
+            loop(index, captures, pc + 1)
+
+          case OpSplitTargetFirst =>
+            stack.push(index, captures, pc + 1)
             loop(index, captures, opArg)
 
           case OpIncAndJumpIfLt =>
@@ -545,6 +685,12 @@ private[regex] object WasmEngine extends Engine {
               loop(index, newCaptures, program(pc + 2))
             else
               loop(index, newCaptures, pc + 3)
+
+          case OpLoopProgressCheck =>
+            if (index != captures.getState(opArg))
+              loop(index, captures, pc + 1)
+            else
+              null
 
           case OpLoopMinMaxChecks =>
             val counterIndex = opArg
@@ -586,150 +732,6 @@ private[regex] object WasmEngine extends Engine {
               null
             }
 
-          case OpCheckMatcher =>
-            if (index != captures.getState(opArg))
-              loop(index, captures, pc + 1)
-            else
-              null
-
-          case OpAtomicMatcher =>
-            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
-            if (r != null)
-              loop(r.endIndex, r.captures, opArg)
-            else
-              null
-
-          case OpCaretAssertion =>
-            if (index == 0)
-              loop(index, captures, pc + 1)
-            else
-              null
-
-          case OpDollarAssertion =>
-            if (index == inputLen)
-              loop(index, captures, pc + 1)
-            else
-              null
-
-          case OpPosWordBoundaryAssertion | OpNegWordBoundaryAssertion =>
-            def isWordChar(e: Int): Boolean = {
-              if (e < 0 || e >= inputLen) {
-                false
-              } else {
-                // https://262.ecma-international.org/15.0/index.html#ASCII-word-characters
-                // Since only ASCII chars can match, we can use charAt instead of codePointAt
-                val c = input.charAt(e).toInt
-                val lc = c | 0x20
-                (lc >= 'a' && lc <= 'z') || (c >= '0' && c <= '9') || (c == '_')
-              }
-            }
-
-            val a = isWordChar(index - 1)
-            val b = isWordChar(index)
-            val isBoundary = a != b
-            val negated = opCode == OpNegWordBoundaryAssertion
-            if (isBoundary != negated)
-              loop(index, captures, pc + 1)
-            else
-              null
-
-          case OpBackReferenceMatcher =>
-            val arg = opArg
-            val groupNumber = arg >>> 2
-            val ref = captures.get(groupNumber)
-            if (ref._1 < 0) {
-              // That group was not matched; match an empty string
-              loop(index, captures, pc + 1)
-            } else {
-              val refStart = ref._1
-              val refLen = ref._2 - refStart
-
-              val forward = (arg & 1) != 0
-              val unicodeIgnoreCase = (arg & 2) != 0
-
-              val endIndex = if (forward) index + refLen else index - refLen
-              val lookAt = if (forward) index else endIndex
-
-              // regionMatches returns false on out-of-bounds
-              if (input.regionMatches(unicodeIgnoreCase, lookAt, input, refStart, refLen)) {
-                loop(endIndex, captures, pc + 1)
-              } else {
-                null
-              }
-            }
-
-          case OpPositiveLookAroundMatcher =>
-            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
-            if (r != null)
-              loop(index, r.captures, opArg)
-            else
-              null
-
-          case OpNegativeLookAroundMatcher =>
-            val r = coreAlgorithm(program0, input, index, captures, pc + 1)
-            if (r == null)
-              loop(index, captures, opArg)
-            else
-              null
-
-          case OpForwardDotMatcher =>
-            if (index < inputLen)
-              loop(indexPlusOneCodePoint(input, index), captures, pc + 1)
-            else
-              null
-
-          case OpBackwardDotMatcher =>
-            if (index > 0)
-              loop(indexMinusOneCodePoint(input, index), captures, pc + 1)
-            else
-              null
-
-          case OpForwardCodePointSetMatcher =>
-            // https://262.ecma-international.org/15.0/index.html#sec-compileatom
-
-            if (index < inputLen) {
-              val arg = opArg
-              val invert = (arg & 1) != 0
-              val unicodeIgnoreCase = (arg & 2) != 0
-              val set = program0.codePointSets(arg >>> 2)
-
-              val cp = input.codePointAt(index)
-              val found = {
-                set.contains(cp) ||
-                (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
-              }
-              if (found != invert) {
-                loop(index + Character.charCount(cp), captures, pc + 1)
-              } else {
-                null
-              }
-            } else {
-              null
-            }
-
-          case OpBackwardCodePointSetMatcher =>
-            // https://262.ecma-international.org/15.0/index.html#sec-compileatom
-
-            if (index > 0) {
-              val arg = opArg
-              val invert = (arg & 1) != 0
-              val unicodeIgnoreCase = (arg & 2) != 0
-              val set = program0.codePointSets(arg >>> 2)
-
-              val cp = input.codePointBefore(index)
-              val found = {
-                set.contains(cp) ||
-                (unicodeIgnoreCase && existsInSimpleFoldLoopOf(cp, set.contains(_)))
-              }
-              if (found != invert) {
-                loop(index - Character.charCount(cp), captures, pc + 1)
-              } else {
-                null
-              }
-            } else {
-              null
-            }
-
           case OpMatch =>
             new MatchResult(index, captures)
         }
@@ -765,6 +767,39 @@ private[regex] object WasmEngine extends Engine {
 
     /** Generates the program code for this matcher. */
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit
+  }
+
+  /** A literal matcher. */
+  private final class LiteralMatcher(val literal: String) extends Matcher {
+    def definitelyNotEmpty: Boolean = true
+
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
+      val buffer = builder.instructions
+
+      val op = if (forward) OpForwardLiteralMatcher else OpBackwardLiteralMatcher
+      buffer.add(makeWithArg(op, builder.strings.size()))
+      builder.strings.add(literal)
+    }
+  }
+
+  /** Matcher for a `CodePointSet`.
+   *
+   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
+   */
+  private final class CodePointSetMatcher(
+      set: CodePointSet, invert: Boolean, unicodeIgnoreCase: Boolean)
+      extends Matcher {
+
+    def definitelyNotEmpty: Boolean = true
+
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
+      import builder._
+
+      val op = if (forward) OpForwardCodePointSetMatcher else OpBackwardCodePointSetMatcher
+      val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
+      instructions.add(makeWithArg(op, arg))
+      codePointSets.add(set)
+    }
   }
 
   /** Repeat matcher.
@@ -848,7 +883,7 @@ private[regex] object WasmEngine extends Engine {
         m.codegen(builder, forward)
 
         if (progressStateIndex >= 0)
-          buffer.add(makeWithArg(OpCheckMatcher, progressStateIndex))
+          buffer.add(makeWithArg(OpLoopProgressCheck, progressStateIndex))
 
         if (max == MaxInfinity) {
           buffer.add(makeWithArg(OpJump, startLabel))
@@ -1011,19 +1046,6 @@ private[regex] object WasmEngine extends Engine {
     }
   }
 
-  /** A literal matcher. */
-  private final class LiteralMatcher(val literal: String) extends Matcher {
-    def definitelyNotEmpty: Boolean = true
-
-    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      val buffer = builder.instructions
-
-      val op = if (forward) OpLiteralMatcher else OpBackwardLiteralMatcher
-      buffer.add(makeWithArg(op, builder.strings.size()))
-      builder.strings.add(literal)
-    }
-  }
-
   /** A simple matcher without argument. */
   private final class SimpleMatcher(op: Int) extends Matcher {
     def definitelyNotEmpty: Boolean = op == OpForwardDotMatcher
@@ -1067,26 +1089,6 @@ private[regex] object WasmEngine extends Engine {
      *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
      */
     val NegWordBoundary = new SimpleMatcher(OpNegWordBoundaryAssertion)
-  }
-
-  /** Matcher for a `CodePointSet`.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
-   */
-  private final class CodePointSetMatcher(
-      set: CodePointSet, invert: Boolean, unicodeIgnoreCase: Boolean)
-      extends Matcher {
-
-    def definitelyNotEmpty: Boolean = true
-
-    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
-      import builder._
-
-      val op = if (forward) OpForwardCodePointSetMatcher else OpBackwardCodePointSetMatcher
-      val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
-      instructions.add(makeWithArg(op, arg))
-      codePointSets.add(set)
-    }
   }
 
   /** A capturing group.
