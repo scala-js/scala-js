@@ -53,23 +53,14 @@ jobs:
     - uses: actions/setup-node@v4
       with:
         node-version: '24.x'
-
+        cache: 'npm'
+    - name: npm ci
+      run: npm ci
     - name: Write CI script
       env:
         TASKDEF: ${{ matrix.taskdef }}
       run: python3 .github/ci/build-matrix.py script "$TASKDEF" > "$RUNNER_TEMP/ciscript.sh"
-
-    # Like Jenkins' retry(2) { git clean; timeout(4h) { sh ciscript.sh } }
     - name: Run CI script
-      env:
-        FULL_TASK_NAME: ${{ matrix.name }}
       run: |
-        for attempt in 1 2; do
-          git clean -fdx && rm -rf partest/fetchedSources/
-          echo "$FULL_TASK_NAME" && cat "$RUNNER_TEMP/ciscript.sh"
-          if timeout 4h sh "$RUNNER_TEMP/ciscript.sh"; then
-            exit 0
-          fi
-          echo "Attempt $attempt failed"
-        done
-        exit 1
+        cat "$RUNNER_TEMP/ciscript.sh"
+        sh "$RUNNER_TEMP/ciscript.sh"

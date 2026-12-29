@@ -13,13 +13,6 @@ import json
 import sys
 
 CI_SCRIPT_PRELUDE = r'''
-# Java, sbt and Node.js are provided by the GitHub Actions setup steps.
-# Java is selected per matrix entry by the workflow, so this is a no-op.
-setJavaVersion() {
-  echo "Using Java $1 (provided by the workflow)"
-  java -version
-}
-
 SBT_ARGS="-J-Xmx5G -J-Xss4m"
 
 # Define sbtretry and sbtnoretry
@@ -61,8 +54,6 @@ sbtnoretry() {
 
 TASKS = {
   "main": r'''
-    setJavaVersion $java
-    npm install &&
     sbtretry ++$scala helloworld$v/run &&
     sbtretry 'set scalaJSStage in Global := FullOptStage' \
         'set scalaJSLinkerConfig in helloworld.v$v ~= (_.withPrettyPrint(true))' \
@@ -149,8 +140,6 @@ TASKS = {
   ''',
 
   "test-suite-default-esversion": r'''
-    setJavaVersion $java
-    npm install &&
     sbtretry ++$scala 'set Global/enableMinifyEverywhere := $testMinify' \
         jUnitTestOutputsJVM$v/test jUnitTestOutputsJS$v/test testBridge$v/test \
         'set scalaJSStage in Global := FullOptStage' jUnitTestOutputsJS$v/test testBridge$v/test &&
@@ -226,8 +215,6 @@ TASKS = {
   ''',
 
   "test-suite-default-esversion-gcc": r'''
-    setJavaVersion $java
-    npm install &&
     sbtretry ++$scala 'set Global/enableGCCEverywhere := true' \
         'set scalaJSStage in Global := FullOptStage' \
         jUnitTestOutputsJS$v/test testBridge$v/test &&
@@ -253,8 +240,6 @@ TASKS = {
   ''',
 
   "test-suite-custom-esversion-force-polyfills": r'''
-    setJavaVersion $java
-    npm install &&
     sbtretry 'set scalaJSLinkerConfig in $testSuite.v$v ~= (_.withESFeatures(_.withESVersion(ESVersion.$esVersion)))' \
         'set Seq(jsEnv in $testSuite.v$v := new NodeJSEnvForcePolyfills(ESVersion.$esVersion), MyScalaJSPlugin.wantSourceMaps in $testSuite.v$v := ("$esVersion" != "ES5_1"))' \
         ++$scala $testSuite$v/test &&
@@ -283,8 +268,6 @@ TASKS = {
   ''',
 
   "test-suite-custom-esversion": r'''
-    setJavaVersion $java
-    npm install &&
     sbtretry 'set scalaJSLinkerConfig in $testSuite.v$v ~= (_.withESFeatures(_.withESVersion(ESVersion.$esVersion)))' \
         ++$scala $testSuite$v/test &&
     sbtretry 'set scalaJSLinkerConfig in $testSuite.v$v ~= (_.withESFeatures(_.withESVersion(ESVersion.$esVersion)))' \
@@ -339,8 +322,6 @@ TASKS = {
   ''',
 
   "test-suite-webassembly": r'''
-    setJavaVersion $java
-    npm install &&
     sbtretry ++$scala \
         'set Global/enableWasmEverywhere := true' \
         'set scalaJSLinkerConfig in helloworld.v$v ~= (_.withESFeatures(_.withESVersion(ESVersion.$esVersion)).withWasmFeatures(_.withUseJSPI($jspi).withExperimentalUseCustomDescriptors($customDescriptors)))' \
@@ -416,8 +397,6 @@ TASKS = {
   ''',
 
   "test-suite-wasm-module": r'''
-    setJavaVersion $java
-    npm install &&
     sbtretry ++$scala \
         'set scalaJSLinkerConfig in wasmInteropTests.v$v ~= (_.withWasmFeatures(_.withExperimentalUseCustomDescriptors($customDescriptors)))' \
         wasmInteropTests$v/Test/run &&
@@ -466,8 +445,6 @@ TASKS = {
   # `FastOptStage`, even when `scalaJSStage in Global` is `FullOptStage`.
 
   "bootstrap": r'''
-    setJavaVersion $java
-    npm install &&
     sbtnoretry ++$scala linker$v/test &&
     sbtnoretry linkerPrivateLibrary/test &&
     sbtnoretry ++$scala irJS$v/test &&
@@ -491,8 +468,6 @@ TASKS = {
   ''',
 
   "tools": r'''
-    setJavaVersion $java
-    npm install &&
     sbtnoretry ++$scala ir$v/test linkerInterface$v/test \
         linker$v/compile testAdapter$v/test \
         ir$v/mimaReportBinaryIssues \
@@ -505,8 +480,6 @@ TASKS = {
 
   # These are agnostic to the Scala version
   "sbt-plugin-and-scalastyle-linker-profile": r'''
-    setJavaVersion $java
-    npm install &&
     sbtnoretry \
         $sbtPluginProject/Compile/doc \
         $sbtPluginProject/mimaReportBinaryIssues \
@@ -516,22 +489,16 @@ TASKS = {
   ''',
 
   "partest-noopt": r'''
-    setJavaVersion $java
-    npm install &&
     sbtnoretry ++$scala partestSuite$v/test:compile &&
     sbtnoretry ++$scala "partestSuite$v/testOnly -- $partestopts --showDiff"
   ''',
 
   "partest-fastopt": r'''
-    setJavaVersion $java
-    npm install &&
     sbtnoretry ++$scala partestSuite$v/test:compile &&
     sbtnoretry ++$scala "partestSuite$v/testOnly -- $partestopts --fastOpt --showDiff"
   ''',
 
   "partest-fullopt": r'''
-    setJavaVersion $java
-    npm install &&
     sbtnoretry ++$scala partestSuite$v/test:compile &&
     sbtnoretry ++$scala "partestSuite$v/testOnly -- $partestopts --fullOpt --showDiff"
   '''
