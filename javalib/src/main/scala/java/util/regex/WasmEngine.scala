@@ -91,7 +91,7 @@ private[regex] object WasmEngine extends Engine {
       builder.build()
     }
 
-    new WasmRegExp(program, global, sticky)
+    new WasmRegExp(program, global, sticky, unicodeIgnoreCase)
   }
 
   @inline
@@ -375,7 +375,9 @@ private[regex] object WasmEngine extends Engine {
   }
 
   /** Corresponds to a `js.RegExp`. */
-  final class WasmRegExp(program: Program, global: Boolean, sticky: Boolean) {
+  final class WasmRegExp(program: Program, global: Boolean, sticky: Boolean,
+      unicodeIgnoreCase: Boolean) {
+
     var lastIndex: Int = 0
 
     def exec(input: String): WasmExecResult = {
@@ -533,8 +535,7 @@ private[regex] object WasmEngine extends Engine {
               if (index < inputLen) {
                 val arg = opArg
                 val invert = (arg & 1) != 0
-                val unicodeIgnoreCase = (arg & 2) != 0
-                val set = this.program.codePointSets(arg >>> 2)
+                val set = this.program.codePointSets(arg >>> 1)
 
                 val cp = input.codePointAt(index)
                 val found = {
@@ -554,8 +555,7 @@ private[regex] object WasmEngine extends Engine {
               if (index > 0) {
                 val arg = opArg
                 val invert = (arg & 1) != 0
-                val unicodeIgnoreCase = (arg & 2) != 0
-                val set = this.program.codePointSets(arg >>> 2)
+                val set = this.program.codePointSets(arg >>> 1)
 
                 val cp = input.codePointBefore(index)
                 val found = {
@@ -573,7 +573,7 @@ private[regex] object WasmEngine extends Engine {
 
             case OpBackReferenceMatcher =>
               val arg = opArg
-              val groupNumber = arg >>> 2
+              val groupNumber = arg >>> 1
               val ref = captures.get(groupNumber)
               if (ref._1 < 0) {
                 // That group was not matched; match an empty string
@@ -583,8 +583,6 @@ private[regex] object WasmEngine extends Engine {
                 val refLen = ref._2 - refStart
 
                 val forward = (arg & 1) != 0
-                val unicodeIgnoreCase = (arg & 2) != 0
-
                 val endIndex = if (forward) index + refLen else index - refLen
                 val lookAt = if (forward) index else endIndex
 
@@ -792,17 +790,14 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
-  private final class CodePointSetMatcher(
-      set: CodePointSet, invert: Boolean, unicodeIgnoreCase: Boolean)
-      extends Matcher {
-
+  private final class CodePointSetMatcher(set: CodePointSet, invert: Boolean) extends Matcher {
     def definitelyNotEmpty: Boolean = true
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       import builder._
 
       val op = if (forward) OpForwardCodePointSetMatcher else OpBackwardCodePointSetMatcher
-      val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
+      val arg = boolToInt(invert) | (codePointSets.size() << 1)
       instructions.add(makeWithArg(op, arg))
       codePointSets.add(set)
     }
@@ -1129,15 +1124,13 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-backreference-matcher]]
    */
-  private final class BackReferenceMatcher(groupNumber: Int, unicodeIgnoreCase: Boolean)
-      extends Matcher {
-
+  private final class BackReferenceMatcher(groupNumber: Int) extends Matcher {
     def definitelyNotEmpty: Boolean = false
 
     def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
-      val arg = boolToInt(forward) | (boolToInt(unicodeIgnoreCase) << 1) | (groupNumber << 2)
+      val arg = boolToInt(forward) | (groupNumber << 1)
       buffer.add(makeWithArg(OpBackReferenceMatcher, arg))
     }
   }
@@ -1241,7 +1234,7 @@ private[regex] object WasmEngine extends Engine {
 
             if (isDigit(c)) {
               // it is a back reference; parse all following digits
-              new BackReferenceMatcher(parseInt(), unicodeIgnoreCase)
+              new BackReferenceMatcher(parseInt())
             } else {
               pIndex += 1 // c
 
@@ -1256,8 +1249,7 @@ private[regex] object WasmEngine extends Engine {
                   else
                     SimpleMatcher.NegWordBoundary
                 case 'p' | 'P' =>
-                  new CodePointSetMatcher(parseUnicodePropertyWithBraces(),
-                      invert = c == 'P', unicodeIgnoreCase)
+                  new CodePointSetMatcher(parseUnicodePropertyWithBraces(), invert = c == 'P')
                 case _ =>
                   makeSingleCodePointMatcher(c)
               }
@@ -1270,7 +1262,7 @@ private[regex] object WasmEngine extends Engine {
               pIndex += 1
             val set = parseCharacterClass()
             pIndex += 1 // ']'
-            new CodePointSetMatcher(set, invert, unicodeIgnoreCase)
+            new CodePointSetMatcher(set, invert)
 
           case _ =>
             val start = pIndex
@@ -1361,14 +1353,10 @@ private[regex] object WasmEngine extends Engine {
     }
 
     private def makeSingleCodePointMatcher(cp: Int): Matcher = {
-      if (unicodeIgnoreCase) {
-        new CodePointSetMatcher(
-            CodePointSet.single(cp),
-            invert = false,
-            unicodeIgnoreCase = true)
-      } else {
+      if (unicodeIgnoreCase)
+        new CodePointSetMatcher(CodePointSet.single(cp), invert = false)
+      else
         new LiteralMatcher(Character.toString(cp))
-      }
     }
 
     private def parseCharacterClass(): CodePointSet = {
