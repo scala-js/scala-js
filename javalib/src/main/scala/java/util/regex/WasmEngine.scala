@@ -80,7 +80,7 @@ private[regex] object WasmEngine extends Engine {
     val global = hasFlag('g')
     val sticky = hasFlag('y')
 
-    val parser = new Parser(pattern, unicodeIgnoreCase)
+    val parser = new Parser(pattern)
     val root = parser.parseTopLevel()
     val capturesLength = 2 * (1 + parser.parsedGroupCount)
 
@@ -454,6 +454,35 @@ private[regex] object WasmEngine extends Engine {
       // scalastyle:on return
     }
 
+    /** Like `s1.regionMatches(unicodeIgnoreCase, i1, s2, i2, len)`, but assumes correct bounds. */
+    private def regionMatches(s1: String, o1: Int, s2: String, o2: Int, len: Int): Boolean = {
+      // scalastyle:off return
+      if (unicodeIgnoreCase) {
+        // When ignoring case, we must work by code points
+        var i = 0
+        while (i != len) {
+          val cp1 = s1.codePointAt(o1 + i)
+          val cp2 = s2.codePointAt(o2 + i)
+          if (cp1 != cp2 && !existsInSimpleFoldLoopOf(cp1, _ == cp2))
+            return false
+          i += Character.charCount(cp1)
+        }
+        true
+      } else {
+        // Here we can work on chars
+        var i = 0
+        while (i != len) {
+          s1.charAt(o1 + i)
+          s2.charAt(o2 + i)
+          if (s1.charAt(o1 + i) != s2.charAt(o2 + i))
+            return false
+          i += 1
+        }
+        true
+      }
+      // scalastyle:on return
+    }
+
     @inline
     private def indexPlusOneCodePoint(input: String, index: Int): Int = {
       if (Character.isHighSurrogate(input.charAt(index)) && // unlikely
@@ -503,19 +532,26 @@ private[regex] object WasmEngine extends Engine {
           (opCode: @switch) match {
             case OpForwardLiteralMatcher =>
               val literal = this.program.strings(opArg)
-              val endIndex = index + literal.length()
-              if (input.startsWith(literal, index) && isCodePointBoundary(input, endIndex))
+              val len = literal.length()
+              val endIndex = index + len
+              if (Integer.unsigned_<=(endIndex, inputLen) &&
+                  regionMatches(input, index, literal, 0, len) &&
+                  isCodePointBoundary(input, endIndex)) {
                 loop(endIndex, captures, pc + 1)
-              else
+              } else {
                 null
+              }
 
             case OpBackwardLiteralMatcher =>
               val literal = this.program.strings(opArg)
-              val endIndex = index - literal.length()
-              if (input.startsWith(literal, endIndex) && isCodePointBoundary(input, endIndex))
+              val len = literal.length()
+              val endIndex = index - len
+              if (endIndex >= 0 && regionMatches(input, endIndex, literal, 0, len) &&
+                  isCodePointBoundary(input, endIndex)) {
                 loop(endIndex, captures, pc + 1)
-              else
+              } else {
                 null
+              }
 
             case OpForwardDotMatcher =>
               if (index < inputLen)
@@ -575,8 +611,8 @@ private[regex] object WasmEngine extends Engine {
               val arg = opArg
               val groupNumber = arg >>> 1
               val ref = captures.get(groupNumber)
-              if (ref._1 < 0) {
-                // That group was not matched; match an empty string
+              if (ref._2 < 0) {
+                // That group was not matched (yet); match an empty string
                 loop(index, captures, pc + 1)
               } else {
                 val refStart = ref._1
@@ -586,8 +622,8 @@ private[regex] object WasmEngine extends Engine {
                 val endIndex = if (forward) index + refLen else index - refLen
                 val lookAt = if (forward) index else endIndex
 
-                // regionMatches returns false on out-of-bounds
-                if (input.regionMatches(unicodeIgnoreCase, lookAt, input, refStart, refLen)) {
+                if (Integer.unsigned_<=(endIndex, inputLen) &&
+                    regionMatches(input, lookAt, input, refStart, refLen)) {
                   loop(endIndex, captures, pc + 1)
                 } else {
                   null
@@ -1137,7 +1173,7 @@ private[regex] object WasmEngine extends Engine {
 
   // !!! Lots of copy-paste with IndicesBuilder.Parser
 
-  private final class Parser(pattern0: String, unicodeIgnoreCase: Boolean) {
+  private final class Parser(pattern0: String) {
     /* Use an additional ')' at the end of the string so that we don't have to
      * check `pIndex < pattern.length` all the time.
      */
@@ -1239,15 +1275,10 @@ private[regex] object WasmEngine extends Engine {
               pIndex += 1 // c
 
               (c: @switch) match {
-                case 'b' | 'B' =>
-                  if (unicodeIgnoreCase) {
-                    throw new AssertionError(
-                        s"PatternCompiler was not supposed to generate \\$c with the 'i' flag")
-                  }
-                  if (c == 'b')
-                    SimpleMatcher.PosWordBoundary
-                  else
-                    SimpleMatcher.NegWordBoundary
+                case 'b' =>
+                  SimpleMatcher.PosWordBoundary
+                case 'B' =>
+                  SimpleMatcher.NegWordBoundary
                 case 'p' | 'P' =>
                   new CodePointSetMatcher(parseUnicodePropertyWithBraces(), invert = c == 'P')
                 case _ =>
@@ -1352,12 +1383,9 @@ private[regex] object WasmEngine extends Engine {
       Integer.parseInt(pattern.substring(startIndex, pIndex))
     }
 
-    private def makeSingleCodePointMatcher(cp: Int): Matcher = {
-      if (unicodeIgnoreCase)
-        new CodePointSetMatcher(CodePointSet.single(cp), invert = false)
-      else
-        new LiteralMatcher(Character.toString(cp))
-    }
+    @inline
+    private def makeSingleCodePointMatcher(cp: Int): Matcher =
+      new LiteralMatcher(Character.toString(cp))
 
     private def parseCharacterClass(): CodePointSet = {
       val pattern = this.pattern // local copy
