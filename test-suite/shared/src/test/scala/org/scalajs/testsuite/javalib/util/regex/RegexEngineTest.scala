@@ -635,12 +635,14 @@ class RegexEngineTest {
 
   @Test def quotes(): Unit = {
     val str = "D($[^e" + DominoHigh + "\\R)]" + GClef + DominoLow
+    val strAltCase = "d($[^E" + DominoHigh + "\\r)]" + GClef + DominoLow
+
     val quoted = compile("a\\Q" + str + "\\Ec")
     assertMatches(quoted, "a" + str + "c")
-    assertNotFind(quoted, "A" + str.toUpperCase() + "c")
+    assertNotFind(quoted, "A" + strAltCase + "c")
 
     val caseInsensitive = compile("a\\Q" + str + "\\Ec", CaseInsensitive)
-    assertMatches(caseInsensitive, "A" + str.toUpperCase() + "c")
+    assertMatches(caseInsensitive, "A" + strAltCase + "c")
 
     // #1677
     assertMatches("^\\Qmember\\E.*\\Q\\E$", "member0")
@@ -648,12 +650,16 @@ class RegexEngineTest {
 
   @Test def literal(): Unit = {
     val str = "aD($[^e" + DominoHigh + "\\R)]" + GClef + DominoLow + "c"
+    val strAltCase = "Ad($[^E" + DominoHigh + "\\R)]" + GClef + DominoLow + "c"
+
     val quoted = compile(str, Literal)
     assertMatches(quoted, str)
-    assertNotFind(quoted, str.toUpperCase())
+    assertNotFind(quoted, strAltCase)
 
     val caseInsensitive = compile(str, Literal | CaseInsensitive)
-    assertMatches(caseInsensitive, str.toUpperCase())
+    assertMatches(caseInsensitive, str)
+    assertMatches(caseInsensitive, strAltCase)
+    assertNotMatches(caseInsensitive, "B" + strAltCase.substring(1))
   }
 
   @Test def dot(): Unit = {
@@ -1293,6 +1299,15 @@ class RegexEngineTest {
     assertMatches(javaUnicodeIdentifierPart, "_")
     assertNotMatches(javaUnicodeIdentifierPart, "+")
 
+    /* VERTICAL TILDE: In Lm, but excluded by Pattern_Syntax,
+     * but included anyway for `javaUnicodeIdentifier{Start,Part}`.
+     *
+     * It seems this is the only code point that would otherwise be excluded
+     * by Pattern_Syntax and Pattern_White_Space.
+     */
+    assertMatches(javaUnicodeIdentifierStart, "\u2E2F")
+    assertMatches(javaUnicodeIdentifierPart, "\u2E2F")
+
     /* Other javaX character classes are exhaustively tested in
      * unicodeCharClassesAreConsistentWithTheirDefinitions().
      */
@@ -1351,14 +1366,10 @@ class RegexEngineTest {
       val namePattern = Pattern.compile(s"\\p{$name}", UnicodeCharacterClass)
       val definitionPattern = Pattern.compile(definition, UnicodeCharacterClass)
 
-      // Allocate this once and for all, which shaves off 20% running time for this test
-      val buffer = new Array[Int](1)
-
       // Explicitly use a var and while loop so that even without optimizer, this test remains viable
       var cp = 0
       while (cp <= Character.MAX_CODE_POINT) {
-        buffer(0) = cp
-        val cpString = new String(buffer, 0, 1) // TODO Use Character.toString(Int) when we can (JDK11+)
+        val cpString = Character.toString(cp)
         val nameMatches = namePattern.matcher(cpString).matches()
         val definitionMatches = definitionPattern.matcher(cpString).matches()
         if (nameMatches != definitionMatches) {
@@ -1409,7 +1420,119 @@ class RegexEngineTest {
         "[\\p{IsID_Continue}\u2E2F\u0000-\u0008\u000E-\u001B\u007F-\u009F\\p{Cf}]")
     checkConsistency("javaUnicodeIdentifierStart", "[\\p{IsID_Start}\u2E2F]")
      */
+
+    // Not quite definitions, but canonicalizations
+
+    checkConsistency("IsLetter", "\\p{L}")
+    checkConsistency("IsTitlecase", "\\p{Lt}")
+    checkConsistency("IsPunctuation", "\\p{P}")
+    checkConsistency("IsControl", "\\p{Cc}")
+    checkConsistency("IsDigit", "\\p{Nd}")
+    checkConsistency("IsAssigned", "\\P{Cn}")
   }
+
+  /** Tests that the pre-computed desugarings of the java* character classes
+   *  actually match the original definitions.
+   *
+   *  This only works in WasmModule and on the JVM, where we have full
+   *  equivalence. With a js.RegExp behind the scenes, the JS engine's Unicode
+   *  version might differ from our UnicodeData.
+   */
+  @Test def javaCharClassesAreConsistentWithTheirDefinitions(): Unit = {
+    assumeTrue("requires \\p{} support", regexSupportsUnicodeCharacterClasses)
+    assumeTrue("requires the JVM or WasmModule", executingInJVM || isWasmModule)
+
+    @noinline
+    def checkConsistency(name: String, definition: Int => Boolean): Unit = {
+      val namePattern = Pattern.compile(s"\\p{$name}", UnicodeCharacterClass)
+
+      // Explicitly use a var and while loop so that even without optimizer, this test remains viable
+      var cp = 0
+      while (cp <= Character.MAX_CODE_POINT) {
+        val cpString = Character.toString(cp)
+        val nameMatches = namePattern.matcher(cpString).matches()
+        val definitionMatches = definition(cp)
+        if (nameMatches != definitionMatches) {
+          fail(
+              s"for U+${Integer.toHexString(cp)}, " +
+              s"\\p{$name} was $nameMatches but its definition was $definitionMatches")
+        }
+        cp += 1
+      }
+    }
+
+    checkConsistency("javaAlphabetic", Character.isAlphabetic(_))
+    checkConsistency("javaDefined", Character.isDefined(_))
+    checkConsistency("javaDigit", Character.isDigit(_))
+    checkConsistency("javaIdentifierIgnorable", Character.isIdentifierIgnorable(_))
+    checkConsistency("javaIdeographic", Character.isIdeographic(_))
+    checkConsistency("javaISOControl", Character.isISOControl(_))
+    checkConsistency("javaJavaIdentifierPart", Character.isJavaIdentifierPart(_))
+    checkConsistency("javaJavaIdentifierStart", Character.isJavaIdentifierStart(_))
+    checkConsistency("javaLetterOrDigit", Character.isLetterOrDigit(_))
+    checkConsistency("javaLowerCase", Character.isLowerCase(_))
+    checkConsistency("javaMirrored", Character.isMirrored(_))
+    checkConsistency("javaSpaceChar", Character.isSpaceChar(_))
+    checkConsistency("javaTitleCase", Character.isTitleCase(_))
+    checkConsistency("javaUnicodeIdentifierPart", Character.isUnicodeIdentifierPart(_))
+    checkConsistency("javaUnicodeIdentifierStart", Character.isUnicodeIdentifierStart(_))
+    checkConsistency("javaUpperCase", Character.isUpperCase(_))
+    checkConsistency("javaWhitespace", Character.isWhitespace(_))
+  }
+
+  /** Tests that `CASE_INSENSITIVE` is irrelevant for all Unicode categories,
+   *  except for the ones that correspond to code points with a specific case.
+   */
+  /*@Test def ignoreCaseIsIrrelevantExceptForCasedLetterProperties(): Unit = {
+    assumeTrue("requires \\p{} support", regexSupportsUnicodeCharacterClasses)
+    assumeTrue("requires the JVM or WasmModule", executingInJVM || isWasmModule)
+
+    val allPropertiesExceptSpecificCase: Array[String] = Array(
+        "LC", "Lm", "Lo", "L",
+        "Mn", "Mc", "Me", "M",
+        "Nd", "Nl", "No", "N",
+        "Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po", "P",
+        "Sm", "Sc", "Sk", "So", "S",
+        "Zs", "Zl", "Zp", "Z",
+        "Cc", "Cf", "Cs", "Co", "Cn", "C",
+        "IsAlphabetic", "IsIdeographic", "IsLetter", "IsPunctuation", "IsControl", "IsWhite_Space",
+        "IsDigit", "IsHex_Digit", "IsJoin_Control", "IsNoncharacter_Code_Point", "IsAssigned",
+        "javaAlphabetic", "javaDefined", "javaDigit", "javaIdentifierIgnorable", "javaIdeographic",
+        "javaISOControl", "javaJavaIdentifierPart", "javaJavaIdentifierStart", "javaLetterOrDigit",
+        "javaMirrored", "javaSpaceChar", "javaUnicodeIdentifierPart", "javaUnicodeIdentifierStart",
+        "javaWhitespace",
+        "ASCII", "Alpha", "Digit", "Alnum", "Punct", "Graph", "Print", "Blank", "Cntrl", "XDigit",
+        "Space"
+    )
+
+    val baseFlagss = List(
+      0,
+      Pattern.UNICODE_CASE,
+      Pattern.UNICODE_CHARACTER_CLASS // implies UNICODE_CASE
+    )
+
+    for {
+      baseFlags <- baseFlagss
+      prop <- allPropertiesExceptSpecificCase
+    } {
+      val pat = s"\\p{$prop}"
+      val caseSensitive = Pattern.compile(pat, baseFlags)
+      val caseInsensitive = Pattern.compile(pat, baseFlags | Pattern.CASE_INSENSITIVE)
+
+      var cp = 0
+      while (cp <= Character.MAX_CODE_POINT) {
+        val cpStr = Character.toString(cp)
+        val matchesCaseSensitive = caseSensitive.matcher(cpStr).matches()
+        val matchesCaseInsensitive = caseInsensitive.matcher(cpStr).matches()
+        if (matchesCaseInsensitive != matchesCaseSensitive) {
+          fail(
+              s"$prop, $baseFlags, U+${cp.toHexString}: " +
+              s"sensitive: $matchesCaseSensitive != insensitive: $matchesCaseInsensitive")
+        }
+        cp += 1
+      }
+    }
+  }*/
 
   @Test def unicodeProperties(): Unit = {
     assumeTrue("requires \\p{} support", regexSupportsUnicodeCharacterClasses)
@@ -2178,15 +2301,15 @@ class RegexEngineTest {
     val pattern = compile("(Foo(Bar)?)+")
     val matcher = pattern.matcher("FooBarFoo")
     assert(matcher.matches())
-    assertEquals(matcher.group(), "FooBarFoo")
-    assertEquals(matcher.groupCount(), 2)
-    assertEquals(matcher.group(1), "Foo")
+    assertEquals("FooBarFoo", matcher.group())
+    assertEquals(2, matcher.groupCount())
+    assertEquals("Foo", matcher.group(1))
 
     // This is not good, but I (sjrd) don't think there's anything we can do about it
     if (executingInJVM)
-      assertEquals(matcher.group(2), "Bar")
+      assertEquals("Bar", matcher.group(2))
     else
-      assertEquals(matcher.group(2), null)
+      assertEquals(null, matcher.group(2))
   }
 
   @Test def atomicGroups(): Unit = {
