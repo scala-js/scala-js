@@ -1,0 +1,70 @@
+# Port of the Jenkinsfile. The matrix lives in .github/ci/build-matrix.py,
+# the task scripts in .github/ci/tasks/<task>.sh.
+
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '17 1 * * 0-5'  # nightly from Sunday to Friday
+  workflow_dispatch:
+    inputs:
+      matrix:
+        description: 'The matrix to build (auto, quick, full)'
+        required: true
+        default: 'auto'
+        type: choice
+        options: [ auto, quick, full ]
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+    - uses: actions/checkout@v4
+    - name: Select matrix
+      id: matrix
+      run: |
+        echo "matrix=$(python3 .github/ci/build-matrix.py '${{ inputs.matrix || 'auto' }}' '${{ github.event_name }}')" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: setup
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up JDK ${{ matrix.java }}
+      uses: coursier/setup-action@v3
+      with:
+        jvm: temurin:${{ matrix.java }}
+        apps: sbt
+    - uses: coursier/cache-action@v6
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24.24.0'
+        cache: 'npm'
+    - name: npm ci
+      run: npm ci
+    - name: Run CI script
+      env:
+        SBT_ARGS: "-J-Xmx5G -J-Xss4m"
+        scala: ${{ matrix.scala }}
+        v: ${{ matrix.v }}
+        testMinify: ${{ matrix.testMinify }}
+        testSuite: ${{ matrix.testSuite }}
+        esVersion: ${{ matrix.esVersion }}
+        jspi: ${{ matrix.jspi }}
+        customDescriptors: ${{ matrix.customDescriptors }}
+        sbtPluginProject: ${{ matrix.sbtPluginProject }}
+        partestopts: ${{ matrix.partestopts }}
+      run: sh .github/ci/tasks/${{ matrix.task }}.sh
