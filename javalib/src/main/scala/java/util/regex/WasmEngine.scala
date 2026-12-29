@@ -86,7 +86,7 @@ private[regex] object WasmEngine extends Engine {
 
     val program: Program = {
       val builder = new ProgramBuilder(capturesLength)
-      root.codegen(builder)
+      root.codegen(builder, forward = true)
       builder.instructions.add(OpMatch)
       builder.build()
     }
@@ -366,8 +366,8 @@ private[regex] object WasmEngine extends Engine {
   private final val OpNegativeLookAroundMatcher = 9
   private final val OpForwardDotMatcher = 10
   private final val OpBackwardDotMatcher = 11
-  private final val OpForwardCharacterSetMatcher = 12
-  private final val OpBackwardCharacterSetMatcher = 13
+  private final val OpForwardCodePointSetMatcher = 12
+  private final val OpBackwardCodePointSetMatcher = 13
   private final val OpSplitNextFirst = 14
   private final val OpSplitTargetFirst = 15
   private final val OpSaveIndex = 16
@@ -683,7 +683,7 @@ private[regex] object WasmEngine extends Engine {
             else
               null
 
-          case OpForwardCharacterSetMatcher =>
+          case OpForwardCodePointSetMatcher =>
             // https://262.ecma-international.org/15.0/index.html#sec-compileatom
 
             if (index < inputLen) {
@@ -706,7 +706,7 @@ private[regex] object WasmEngine extends Engine {
               null
             }
 
-          case OpBackwardCharacterSetMatcher =>
+          case OpBackwardCodePointSetMatcher =>
             // https://262.ecma-international.org/15.0/index.html#sec-compileatom
 
             if (index > 0) {
@@ -763,7 +763,7 @@ private[regex] object WasmEngine extends Engine {
     def definitelyNotEmpty: Boolean
 
     /** Generates the program code for this matcher. */
-    def codegen(builder: ProgramBuilder): Unit
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit
   }
 
   /** Repeat matcher.
@@ -780,7 +780,7 @@ private[regex] object WasmEngine extends Engine {
 
     def definitelyNotEmpty: Boolean = min != 0 && iterationDefinitelyNotEmpty
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
       val counterStateIndex =
@@ -811,10 +811,10 @@ private[regex] object WasmEngine extends Engine {
         if (min <= 1) {
           // Just in case; this is pointless, but RepeatMatcher must deal with it
           if (min == 1)
-            m.codegen(builder)
+            m.codegen(builder, forward)
         } else {
           emitErase()
-          m.codegen(builder)
+          m.codegen(builder, forward)
           buffer.add(makeWithArg(OpIncAndJumpIfLt, counterStateIndex))
           buffer.add(min)
           buffer.add(startLabel)
@@ -823,7 +823,7 @@ private[regex] object WasmEngine extends Engine {
         // Common case for '+'
 
         emitErase()
-        m.codegen(builder)
+        m.codegen(builder, forward)
 
         if (max != MaxInfinity) {
           buffer.add(makeWithArg(OpIncAndJumpIfGe, counterStateIndex))
@@ -844,7 +844,7 @@ private[regex] object WasmEngine extends Engine {
 
         if (max != 1)
           emitErase()
-        m.codegen(builder)
+        m.codegen(builder, forward)
 
         if (progressStateIndex >= 0)
           buffer.add(makeWithArg(OpCheckMatcher, progressStateIndex))
@@ -864,7 +864,7 @@ private[regex] object WasmEngine extends Engine {
           buffer.set(initSplitIndex, makeWithArg(OpSplitTargetFirst, endLabel))
       } else {
         emitErase()
-        m.codegen(builder)
+        m.codegen(builder, forward)
 
         if (progressStateIndex < 0) {
           buffer.add(makeWithArg(OpLoopMinMaxChecks, counterStateIndex))
@@ -905,13 +905,13 @@ private[regex] object WasmEngine extends Engine {
   private final class AtomicMatcher(val m: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
       val initInstrIndex = buffer.size()
       buffer.add(OpAtomicMatcher) // rewritten later
 
-      m.codegen(builder)
+      m.codegen(builder, forward)
       buffer.add(OpMatch)
 
       buffer.set(initInstrIndex, makeWithArg(OpAtomicMatcher, buffer.size()))
@@ -937,19 +937,19 @@ private[regex] object WasmEngine extends Engine {
   private final class MatchAlternatives(val m1: Matcher, val m2: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m1.definitelyNotEmpty && m2.definitelyNotEmpty
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
       val splitIndex = buffer.size()
       buffer.add(OpSplitNextFirst) // rewritten later
 
-      m1.codegen(builder)
+      m1.codegen(builder, forward)
       val jumpIndex = buffer.size()
       buffer.add(OpJump) // rewritten later
 
       buffer.set(splitIndex, makeWithArg(OpSplitNextFirst, buffer.size()))
 
-      m2.codegen(builder)
+      m2.codegen(builder, forward)
 
       buffer.set(jumpIndex, makeWithArg(OpJump, buffer.size()))
     }
@@ -970,19 +970,18 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-matchsequence]]
    */
-  private final class MatchSequence(matchers: ArrayList[Matcher], forward: Boolean)
-      extends Matcher {
+  private final class MatchSequence(matchers: ArrayList[Matcher]) extends Matcher {
     def definitelyNotEmpty: Boolean =
       matchers.scalaOps.exists(_.definitelyNotEmpty)
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       if (forward) {
         for (i <- 0 until matchers.size())
-          matchers.get(i).codegen(builder)
+          matchers.get(i).codegen(builder, forward)
       } else {
         var i = matchers.size() - 1
         while (i >= 0) {
-          matchers.get(i).codegen(builder)
+          matchers.get(i).codegen(builder, forward)
           i -= 1
         }
       }
@@ -996,7 +995,7 @@ private[regex] object WasmEngine extends Engine {
   private object CaretAssertion extends Matcher {
     def definitelyNotEmpty: Boolean = false
 
-    def codegen(builder: ProgramBuilder): Unit =
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit =
       builder.instructions.add(OpCaretAssertion)
   }
 
@@ -1007,7 +1006,7 @@ private[regex] object WasmEngine extends Engine {
   private object DollarAssertion extends Matcher {
     def definitelyNotEmpty: Boolean = false
 
-    def codegen(builder: ProgramBuilder): Unit =
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit =
       builder.instructions.add(OpDollarAssertion)
   }
 
@@ -1015,10 +1014,10 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
-  private final class WordBoundaryAssertion(val negated: Boolean) extends Matcher {
+  private final class WordBoundaryAssertion(negated: Boolean) extends Matcher {
     def definitelyNotEmpty: Boolean = false
 
-    def codegen(builder: ProgramBuilder): Unit =
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit =
       builder.instructions.add(makeWithArg(OpWordBoundaryAssertion, negated))
   }
 
@@ -1026,64 +1025,33 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
    */
-  private final class PositiveLookAroundMatcher(val m: Matcher) extends Matcher {
+  private final class LookAroundMatcher(m: Matcher, positive: Boolean, forward: Boolean)
+      extends Matcher {
     def definitelyNotEmpty: Boolean = false
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
       val initInstrIndex = buffer.size()
       buffer.add(OpPositiveLookAroundMatcher) // rewritten later
 
-      m.codegen(builder)
+      m.codegen(builder, forward = this.forward) // ignore forward param
       buffer.add(OpMatch)
 
-      buffer.set(initInstrIndex, makeWithArg(OpPositiveLookAroundMatcher, buffer.size()))
+      val op = if (positive) OpPositiveLookAroundMatcher else OpNegativeLookAroundMatcher
+      buffer.set(initInstrIndex, makeWithArg(op, buffer.size()))
     }
   }
-
-  /** A negative look-around group of the form `(?! )` or `(?<! )`.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileassertion]]
-   */
-  private final class NegativeLookAroundMatcher(val m: Matcher) extends Matcher {
-    def definitelyNotEmpty: Boolean = false
-
-    def codegen(builder: ProgramBuilder): Unit = {
-      val buffer = builder.instructions
-
-      val initInstrIndex = buffer.size()
-      buffer.add(OpNegativeLookAroundMatcher) // rewritten later
-
-      m.codegen(builder)
-      buffer.add(OpMatch)
-
-      buffer.set(initInstrIndex, makeWithArg(OpNegativeLookAroundMatcher, buffer.size()))
-    }
-  }
-
-  private sealed abstract class AnyLiteralMatcher extends Matcher
 
   /** A forward literal matcher. */
-  private final class LiteralMatcher(val literal: String) extends AnyLiteralMatcher {
+  private final class LiteralMatcher(val literal: String) extends Matcher {
     def definitelyNotEmpty: Boolean = true
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
-      buffer.add(makeWithArg(OpLiteralMatcher, builder.strings.size()))
-      builder.strings.add(literal)
-    }
-  }
-
-  /** A backward literal matcher. */
-  private final class BackwardLiteralMatcher(val literal: String) extends AnyLiteralMatcher {
-    def definitelyNotEmpty: Boolean = true
-
-    def codegen(builder: ProgramBuilder): Unit = {
-      val buffer = builder.instructions
-
-      buffer.add(makeWithArg(OpBackwardLiteralMatcher, builder.strings.size()))
+      val op = if (forward) OpLiteralMatcher else OpBackwardLiteralMatcher
+      buffer.add(makeWithArg(op, builder.strings.size()))
       builder.strings.add(literal)
     }
   }
@@ -1092,79 +1060,43 @@ private[regex] object WasmEngine extends Engine {
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
-  private object ForwardDotMatcher extends Matcher {
+  private object DotMatcher extends Matcher {
     def definitelyNotEmpty: Boolean = true
 
-    def codegen(builder: ProgramBuilder): Unit =
-      builder.instructions.add(OpForwardDotMatcher)
-  }
-
-  /** Backward `.` matcher, which matches any single code point.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
-   */
-  private object BackwardDotMatcher extends Matcher {
-    def definitelyNotEmpty: Boolean = true
-
-    def codegen(builder: ProgramBuilder): Unit =
-      builder.instructions.add(OpBackwardDotMatcher)
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
+      val op = if (forward) OpForwardDotMatcher else OpBackwardDotMatcher
+      builder.instructions.add(op)
+    }
   }
 
   /** Forward Matcher for a `CodePointSet`.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
-  private final class ForwardCharacterSetMatcher(
-      val set: CodePointSet, val invert: Boolean, val unicodeIgnoreCase: Boolean)
+  private final class CodePointSetMatcher(
+      set: CodePointSet, invert: Boolean, unicodeIgnoreCase: Boolean)
       extends Matcher {
 
     def definitelyNotEmpty: Boolean = true
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       import builder._
 
+      val op = if (forward) OpForwardCodePointSetMatcher else OpBackwardCodePointSetMatcher
       val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
-      instructions.add(makeWithArg(OpForwardCharacterSetMatcher, arg))
+      instructions.add(makeWithArg(op, arg))
       codePointSets.add(set)
     }
-  }
-
-  /** Backward Matcher for a `CodePointSet`.
-   *
-   *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
-   */
-  private final class BackwardCharacterSetMatcher(
-      val set: CodePointSet, val invert: Boolean, val unicodeIgnoreCase: Boolean)
-      extends Matcher {
-
-    def definitelyNotEmpty: Boolean = true
-
-    def codegen(builder: ProgramBuilder): Unit = {
-      import builder._
-
-      val arg = boolToInt(invert) | (boolToInt(unicodeIgnoreCase) << 1) | (codePointSets.size() << 2)
-      instructions.add(makeWithArg(OpBackwardCharacterSetMatcher, arg))
-      codePointSets.add(set)
-    }
-  }
-
-  private def makeCharacterSetMatcher(set: CodePointSet, invert: Boolean,
-      unicodeIgnoreCase: Boolean, forward: Boolean): Matcher = {
-    if (forward)
-      new ForwardCharacterSetMatcher(set, invert, unicodeIgnoreCase)
-    else
-      new BackwardCharacterSetMatcher(set, invert, unicodeIgnoreCase)
   }
 
   /** A capturing group.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-compileatom]]
    */
-  private final class CapturingGroupMatcher(val number: Int, val m: Matcher, val forward: Boolean)
-      extends Matcher {
+  private final class CapturingGroupMatcher(number: Int, m: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
       val (startIndex, endIndex) =
@@ -1172,30 +1104,29 @@ private[regex] object WasmEngine extends Engine {
         else (number * 2 + 1, number * 2)
 
       buffer.add(makeWithArg(OpSaveIndex, startIndex))
-      m.codegen(builder)
+      m.codegen(builder, forward)
       buffer.add(makeWithArg(OpSaveIndex, endIndex))
     }
   }
 
   /** An explicit non-capturing group meant to prevent unintended fusion. */
-  private final class NonCapturingGroupMatcher(val m: Matcher) extends Matcher {
+  private final class NonCapturingGroupMatcher(m: Matcher) extends Matcher {
     def definitelyNotEmpty: Boolean = m.definitelyNotEmpty
 
-    def codegen(builder: ProgramBuilder): Unit =
-      m.codegen(builder)
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit =
+      m.codegen(builder, forward)
   }
 
   /** A back reference.
    *
    *  @see [[https://262.ecma-international.org/15.0/index.html#sec-backreference-matcher]]
    */
-  private final class BackReferenceMatcher(val groupNumber: Int,
-      val unicodeIgnoreCase: Boolean, val forward: Boolean)
+  private final class BackReferenceMatcher(groupNumber: Int, unicodeIgnoreCase: Boolean)
       extends Matcher {
 
     def definitelyNotEmpty: Boolean = false
 
-    def codegen(builder: ProgramBuilder): Unit = {
+    def codegen(builder: ProgramBuilder, forward: Boolean): Unit = {
       val buffer = builder.instructions
 
       val arg = boolToInt(forward) | (boolToInt(unicodeIgnoreCase) << 1) | (groupNumber << 2)
@@ -1218,7 +1149,6 @@ private[regex] object WasmEngine extends Engine {
     private[this] val pattern: String = pattern0 + ')'
 
     private[this] var pIndex: Int = 0
-    private[this] var forward: Boolean = true
 
     var parsedGroupCount: Int = 0
 
@@ -1237,7 +1167,7 @@ private[regex] object WasmEngine extends Engine {
         val baseNode = (dispatchCP: @switch) match {
           case '|' =>
             // Complete one alternative
-            alternatives.add(new MatchSequence(sequence, forward))
+            alternatives.add(new MatchSequence(sequence))
             sequence = new ArrayList[Matcher]()
             pIndex += 1
             null
@@ -1245,7 +1175,7 @@ private[regex] object WasmEngine extends Engine {
           case ')' =>
             // Complete the last alternative
             pIndex += 1 // go past the closing paren
-            val lastAlternative = new MatchSequence(sequence, forward)
+            val lastAlternative = new MatchSequence(sequence)
             if (alternatives.size() == 0) {
               return lastAlternative
             } else {
@@ -1258,32 +1188,22 @@ private[regex] object WasmEngine extends Engine {
             if (indicator == "?=" || indicator == "?!") {
               // Look-ahead group
               pIndex += 3
-              val savedForward = forward
-              forward = true
               val inner = parseInsideParensAndClosingParen()
-              forward = savedForward
-              if (indicator == "?=")
-                new PositiveLookAroundMatcher(inner)
-              else
-                new NegativeLookAroundMatcher(inner)
+              val positive = indicator == "?="
+              new LookAroundMatcher(inner, positive, forward = true)
             } else if (indicator == "?<") {
               // Look-behind group, which must be ?<= or ?<!
               val fullIndicator = pattern.substring(pIndex + 1, pIndex + 4)
               pIndex += 4
-              val savedForward = forward
-              forward = false
               val inner = parseInsideParensAndClosingParen()
-              forward = savedForward
-              if (fullIndicator == "?<=")
-                new PositiveLookAroundMatcher(inner)
-              else
-                new NegativeLookAroundMatcher(inner)
+              val positive = fullIndicator == "?<="
+              new LookAroundMatcher(inner, positive, forward = false)
             } else if (indicator == "?:") {
               // Non-capturing group
               pIndex += 3
               val inner = parseInsideParensAndClosingParen()
               // Wrap literal matchers so that they do not merge with their neighbors
-              if (inner.isInstanceOf[AnyLiteralMatcher])
+              if (inner.isInstanceOf[LiteralMatcher])
                 new NonCapturingGroupMatcher(inner)
               else
                 inner
@@ -1298,15 +1218,12 @@ private[regex] object WasmEngine extends Engine {
               parsedGroupCount += 1
               val groupIndex = parsedGroupCount
               val inner = parseInsideParensAndClosingParen()
-              new CapturingGroupMatcher(groupIndex, inner, forward)
+              new CapturingGroupMatcher(groupIndex, inner)
             }
 
           case '.' =>
             pIndex += 1
-            if (forward)
-              ForwardDotMatcher
-            else
-              BackwardDotMatcher
+            DotMatcher
 
           case '^' =>
             pIndex += 1
@@ -1322,7 +1239,7 @@ private[regex] object WasmEngine extends Engine {
 
             if (isDigit(c)) {
               // it is a back reference; parse all following digits
-              new BackReferenceMatcher(parseInt(), unicodeIgnoreCase, forward)
+              new BackReferenceMatcher(parseInt(), unicodeIgnoreCase)
             } else {
               pIndex += 1 // c
 
@@ -1334,10 +1251,10 @@ private[regex] object WasmEngine extends Engine {
                   }
                   new WordBoundaryAssertion(negated = c == 'B')
                 case 'p' | 'P' =>
-                  makeCharacterSetMatcher(parseUnicodePropertyWithBraces(),
-                      invert = c == 'P', unicodeIgnoreCase, forward)
+                  new CodePointSetMatcher(parseUnicodePropertyWithBraces(),
+                      invert = c == 'P', unicodeIgnoreCase)
                 case _ =>
-                  makeSingleCodePointMatcher(c, forward)
+                  makeSingleCodePointMatcher(c)
               }
             }
 
@@ -1348,12 +1265,12 @@ private[regex] object WasmEngine extends Engine {
               pIndex += 1
             val set = parseCharacterClass()
             pIndex += 1 // ']'
-            makeCharacterSetMatcher(set, invert, unicodeIgnoreCase, forward)
+            new CodePointSetMatcher(set, invert, unicodeIgnoreCase)
 
           case _ =>
             val start = pIndex
             pIndex += Character.charCount(dispatchCP)
-            makeSingleCodePointMatcher(dispatchCP, forward)
+            makeSingleCodePointMatcher(dispatchCP)
         }
 
         if (baseNode ne null) { // null if we just completed an alternative
@@ -1412,9 +1329,6 @@ private[regex] object WasmEngine extends Engine {
                   case (prev: LiteralMatcher, baseNode: LiteralMatcher) =>
                     val fused = new LiteralMatcher(prev.literal + baseNode.literal)
                     sequence.set(sequenceLen - 1, fused)
-                  case (prev: BackwardLiteralMatcher, baseNode: BackwardLiteralMatcher) =>
-                    val fused = new BackwardLiteralMatcher(prev.literal + baseNode.literal)
-                    sequence.set(sequenceLen - 1, fused)
                   case _ =>
                     sequence.add(baseNode)
                 }
@@ -1441,19 +1355,14 @@ private[regex] object WasmEngine extends Engine {
       Integer.parseInt(pattern.substring(startIndex, pIndex))
     }
 
-    private def makeSingleCodePointMatcher(cp: Int, forward: Boolean): Matcher = {
+    private def makeSingleCodePointMatcher(cp: Int): Matcher = {
       if (unicodeIgnoreCase) {
-        makeCharacterSetMatcher(
+        new CodePointSetMatcher(
             CodePointSet.single(cp),
             invert = false,
-            unicodeIgnoreCase = true,
-            forward)
+            unicodeIgnoreCase = true)
       } else {
-        val literal = Character.toString(cp)
-        if (forward)
-          new LiteralMatcher(literal)
-        else
-          new BackwardLiteralMatcher(literal)
+        new LiteralMatcher(Character.toString(cp))
       }
     }
 
