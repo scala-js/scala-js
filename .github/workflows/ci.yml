@@ -1,5 +1,5 @@
-# Port of the Jenkinsfile. The matrix and the task scripts live in
-# .github/ci/build-matrix.py, which mirrors the Jenkinsfile's structure.
+# Port of the Jenkinsfile. The matrix lives in .github/ci/build-matrix.py,
+# the task scripts in .github/ci/tasks/<task>.sh.
 
 name: CI
 
@@ -30,7 +30,7 @@ jobs:
     - name: Select matrix
       id: matrix
       run: |
-        echo "matrix=$(python3 .github/ci/build-matrix.py matrix '${{ inputs.matrix || 'auto' }}' '${{ github.event_name }}')" >> "$GITHUB_OUTPUT"
+        echo "matrix=$(python3 .github/ci/build-matrix.py '${{ inputs.matrix || 'auto' }}' '${{ github.event_name }}')" >> "$GITHUB_OUTPUT"
 
   test:
     needs: setup
@@ -56,11 +56,15 @@ jobs:
         cache: 'npm'
     - name: npm ci
       run: npm ci
-    - name: Write CI script
-      env:
-        TASKDEF: ${{ matrix.taskdef }}
-      run: python3 .github/ci/build-matrix.py script "$TASKDEF" > "$RUNNER_TEMP/ciscript.sh"
     - name: Run CI script
-      run: |
-        cat "$RUNNER_TEMP/ciscript.sh"
-        sh "$RUNNER_TEMP/ciscript.sh"
+      env:
+        scala: ${{ matrix.scala }}
+        v: ${{ matrix.v }}
+        testMinify: ${{ matrix.testMinify }}
+        testSuite: ${{ matrix.testSuite }}
+        esVersion: ${{ matrix.esVersion }}
+        jspi: ${{ matrix.jspi }}
+        customDescriptors: ${{ matrix.customDescriptors }}
+        sbtPluginProject: ${{ matrix.sbtPluginProject }}
+        partestopts: ${{ matrix.partestopts }}
+      run: sh .github/ci/tasks/${{ matrix.task }}.sh
