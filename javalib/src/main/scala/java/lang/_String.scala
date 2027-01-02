@@ -1294,8 +1294,9 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
 }
 
 object _String { // scalastyle:ignore
-  /** How many chars `new String(Array[Char])` gives to String.fromCharCode at
-   *  a time: far fewer than the arguments JS engines accept in a call.
+  /** How many chars, or code points, `new String` gives to
+   *  String.fromCharCode at a time: far fewer than the arguments JS engines
+   *  accept in a call, even with two chars for each code point.
    */
   private final val NewFromCharsSliceSize = 4096
 
@@ -1415,6 +1416,88 @@ object _String { // scalastyle:ignore
 
   def `new`(codePoints: Array[Int], offset: Int, count: Int): String = {
     val end = checkBoundsForNewFromArray(offset, count, codePoints.length)
+
+    LinkingInfo.linkTimeIf(moduleKind == WasmModule) {
+      appendCodePoints(codePoints, offset, end)
+    } {
+      /* As for chars above. A code point outside the BMP takes two chars, so
+       * up to 8 code points we call String.fromCharCode directly only if they
+       * are all in the BMP, and append them one at a time otherwise.
+       */
+      @inline def cp(k: Int): Int = codePoints(offset + k)
+      @inline def inBMP(bits: Int): scala.Boolean = (bits >>> 16) == 0
+
+      (count: @switch) match {
+        case 0 =>
+          ""
+        case 1 if inBMP(cp(0)) =>
+          js.Dynamic.global.String
+            .fromCharCode(cp(0))
+            .asInstanceOf[String]
+        case 2 if inBMP(cp(0) | cp(1)) =>
+          js.Dynamic.global.String
+            .fromCharCode(cp(0), cp(1))
+            .asInstanceOf[String]
+        case 3 if inBMP(cp(0) | cp(1) | cp(2)) =>
+          js.Dynamic.global.String
+            .fromCharCode(cp(0), cp(1), cp(2))
+            .asInstanceOf[String]
+        case 4 if inBMP(cp(0) | cp(1) | cp(2) | cp(3)) =>
+          js.Dynamic.global.String
+            .fromCharCode(cp(0), cp(1), cp(2), cp(3))
+            .asInstanceOf[String]
+        case 5 if inBMP(cp(0) | cp(1) | cp(2) | cp(3) | cp(4)) =>
+          js.Dynamic.global.String
+            .fromCharCode(cp(0), cp(1), cp(2), cp(3), cp(4))
+            .asInstanceOf[String]
+        case 6 if inBMP(cp(0) | cp(1) | cp(2) | cp(3) | cp(4) | cp(5)) =>
+          js.Dynamic.global.String
+            .fromCharCode(cp(0), cp(1), cp(2), cp(3), cp(4), cp(5))
+            .asInstanceOf[String]
+        case 7 if inBMP(cp(0) | cp(1) | cp(2) | cp(3) | cp(4) | cp(5) | cp(6)) =>
+          js.Dynamic.global.String
+            .fromCharCode(cp(0), cp(1), cp(2), cp(3), cp(4), cp(5), cp(6))
+            .asInstanceOf[String]
+        case 8 if inBMP(cp(0) | cp(1) | cp(2) | cp(3) | cp(4) | cp(5) | cp(6) | cp(7)) =>
+          js.Dynamic.global.String
+            .fromCharCode(cp(0), cp(1), cp(2), cp(3), cp(4), cp(5), cp(6), cp(7))
+            .asInstanceOf[String]
+        case _ if count <= 8 =>
+          appendCodePoints(codePoints, offset, end)
+        case _ =>
+          var result = ""
+          var i = offset
+          while (i != end) {
+            val sliceEnd = Math.min(i + NewFromCharsSliceSize, end)
+            // One char per code point; a surrogate pair appends one more.
+            val charCodes = new js.Array[Int](sliceEnd - i)
+            var k = 0
+            var j = i
+            while (j != sliceEnd) {
+              val codePoint = codePoints(j)
+              if (inBMP(codePoint)) {
+                charCodes(k) = codePoint
+                k += 1
+              } else {
+                if (!Character.isValidCodePoint(codePoint))
+                  throw new IllegalArgumentException()
+                charCodes(k) = Character.highSurrogate(codePoint).toInt
+                charCodes(k + 1) = Character.lowSurrogate(codePoint).toInt
+                k += 2
+              }
+              j += 1
+            }
+            result += js.Dynamic.global.String.fromCharCode
+              .applyDynamic("apply")(null, charCodes)
+              .asInstanceOf[String]
+            i = sliceEnd
+          }
+          result
+      }
+    }
+  }
+
+  private def appendCodePoints(codePoints: Array[Int], offset: Int, end: Int): String = {
     var result = ""
     var i = offset
     while (i != end) {

@@ -893,6 +893,62 @@ class StringTest {
       assertEquals(('a' + i % 6).toChar, str.charAt(i))
   }
 
+  private def appendCodePoints(codePoints: Array[Int], offset: Int, count: Int): String = {
+    val builder = new java.lang.StringBuilder
+    for (i <- offset until offset + count)
+      builder.appendCodePoint(codePoints(i))
+    builder.toString()
+  }
+
+  @Test def createFromSmallCodePointArray(): Unit = {
+    val codePoints = Array(0x61, 0x1f600, 0xffff, 0x10000, 0xd834, 0xdd1e, 0x10ffff, 0, 0x65, 0x66,
+        0x1d11e, 0x67, 0x68)
+    for {
+      offset <- 0 to 2
+      count <- 0 to 10
+    } {
+      assertEquals(appendCodePoints(codePoints, offset, count),
+          new String(codePoints, offset, count))
+    }
+  }
+
+  @Test def createFromCodePointArrayAroundSliceEdges(): Unit = {
+    // lengths on and next to multiples of 4096, from offset 0 and from 1,
+    // with code points outside the BMP around the edges
+    val codePoints = Array.tabulate(8200) { i =>
+      if (i % 7 == 0 || (i % 4096) >= 4094) 0x1f600 + i % 80
+      else 'a' + i % 26
+    }
+    for {
+      count <- List(4095, 4096, 4097, 8191, 8192, 8193)
+      offset <- 0 to 1
+    } {
+      assertEquals(appendCodePoints(codePoints, offset, count),
+          new String(codePoints, offset, count))
+    }
+  }
+
+  @Test def createFromLargeCodePointArrayWithOffsetAndCount(): Unit = {
+    // every code point, lone surrogates included
+    val codePoints = Array.tabulate(Character.MAX_CODE_POINT + 1)(i => i)
+    val offset = 1000
+    val count = codePoints.length - 2000
+    assertEquals(appendCodePoints(codePoints, offset, count),
+        new String(codePoints, offset, count))
+  }
+
+  @Test def createFromCodePointArrayWithInvalidCodePoint(): Unit = {
+    for {
+      count <- List(1, 3, 8, 9, 5000)
+      index <- List(0, count - 1)
+      invalid <- List(-1, Character.MAX_CODE_POINT + 1, Int.MinValue)
+    } {
+      val codePoints = Array.fill(count + 2)(0x61)
+      codePoints(1 + index) = invalid
+      assertThrows(classOf[IllegalArgumentException], new String(codePoints, 1, count))
+    }
+  }
+
   @Test def stringCaseInsensitiveOrdering(): Unit = {
     def compare(s1: String, s2: String): Int =
       String.CASE_INSENSITIVE_ORDER.compare(s1, s2)
